@@ -1,0 +1,30 @@
+# Python & Virtual Environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+venv/
+.venv/
+env/
+
+# Environment Variables & Local Databases
+.env
+backend/.env
+*.db
+*.sqlite
+*.sqlite3
+
+# Node & Vite Frontend Build
+node_modules/
+frontend/node_modules/
+dist/
+frontend/dist/
+*.local
+
+# IDE & OS Files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
