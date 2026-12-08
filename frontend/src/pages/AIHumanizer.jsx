@@ -28,15 +28,34 @@ const STYLES = [
   { id: 'Professional', label: 'Professional', desc: 'Polished executive & academic clarity' },
 ];
 
+const INTENSITIES = [
+  { id: 'Light', label: 'Light', desc: 'Gentle flow polish (~15% rewrite)' },
+  { id: 'Balanced', label: 'Balanced', desc: 'Natural cadence & vocabulary rewrite' },
+  { id: 'Deep', label: 'Deep', desc: 'Thorough sentence & structure transformation' },
+];
+
+function computeSimpleDiffSegments(origText, altText) {
+  const origWords = new Set((origText || '').toLowerCase().match(/\b\w+(?:'\w+)?\b/g) || []);
+  return (altText || '').split(/\s+/).filter(Boolean).map((w) => {
+    const clean = w.toLowerCase().replace(/^[^\w]+|[^\w]+$/g, '');
+    return {
+      text: w,
+      type: clean && origWords.has(clean) ? 'match' : 'inserted',
+    };
+  });
+}
+
 export default function AIHumanizer() {
   const { addToast } = useToast();
   const { isAuthenticated } = useAuth();
 
   const [text, setText] = useState('');
   const [selectedStyle, setSelectedStyle] = useState('Natural');
+  const [selectedIntensity, setSelectedIntensity] = useState('Balanced');
   const [saveToHistory, setSaveToHistory] = useState(true);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
+  const [activeAltIdx, setActiveAltIdx] = useState(0);
   const [failureBanner, setFailureBanner] = useState(null);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [variationSeed, setVariationSeed] = useState(0);
@@ -60,7 +79,7 @@ export default function AIHumanizer() {
     setVariationSeed(0);
   };
 
-  const runHumanize = async (isRegenerate = false, targetStyle = selectedStyle) => {
+  const runHumanize = async (isRegenerate = false, targetStyle = selectedStyle, targetIntensity = selectedIntensity) => {
     if (!text.trim()) {
       addToast('Please enter text to humanize.', 'error');
       return;
@@ -76,6 +95,7 @@ export default function AIHumanizer() {
     setFailureBanner(null);
     try {
       const data = await api.tools.humanizeAI(text, targetStyle, {
+        intensity: targetIntensity,
         regenerate: isRegenerate,
         variation_seed: nextSeed,
         save_to_history: isAuthenticated && saveToHistory,
@@ -91,11 +111,12 @@ export default function AIHumanizer() {
         addToast('Humanization did not pass quality validation. You can retry.', 'error');
       } else {
         setVariationSeed(nextSeed);
+        setActiveAltIdx(0);
         setResult(data);
         addToast(
           isRegenerate
             ? `Generated fresh ${targetStyle} variation (#${nextSeed + 1})!`
-            : `Text humanized in ${targetStyle} style!`,
+            : `Text humanized in ${targetStyle} style (${targetIntensity})!`,
           'success'
         );
       }
@@ -110,28 +131,34 @@ export default function AIHumanizer() {
     }
   };
 
+  const activeAlternatives = result?.alternatives?.length ? result.alternatives : (result?.humanized_text ? [result.humanized_text] : []);
+  const activeOutputText = activeAlternatives[activeAltIdx] || result?.humanized_text || '';
+  const activeSegments = activeAltIdx === 0 && result?.diff_segments?.length
+    ? result.diff_segments
+    : computeSimpleDiffSegments(result?.original_text, activeOutputText);
+
   const handleCopy = () => {
-    if (!result?.humanized_text) return;
-    navigator.clipboard.writeText(result.humanized_text);
+    if (!activeOutputText) return;
+    navigator.clipboard.writeText(activeOutputText);
     addToast('Humanized text copied to clipboard', 'success');
   };
 
   const handleDownload = () => {
-    if (!result?.humanized_text) return;
+    if (!activeOutputText) return;
     const changesTxt = (result.changes_made || []).map((c) => `- ${c}`).join('\n');
-    const content = `TEXTWISE AI HUMANIZER REPORT (${result.style} Style)
+    const content = `TEXTWISE AI HUMANIZER REPORT (${result.style} Style • ${result.intensity || selectedIntensity} Intensity)
 =====================================
 Provider: ${result.provider_used}
 Validation Passed: ${result.validation_passed ? 'Yes' : 'No'}
 Meaning Preserved: ${result.meaning_preserved ? 'Yes' : 'No'}
-Variation: #${(result.variation_seed || 0) + 1}
-Word Count: ${result.original_word_count} -> ${result.humanized_word_count}
+Variation: #${(result.variation_seed || 0) + 1} (Draft ${activeAltIdx + 1})
+Word Count: ${result.original_word_count} -> ${countWords(activeOutputText)}
 
 ORIGINAL TEXT:
 ${result.original_text}
 
 HUMANIZED OUTPUT:
-${result.humanized_text}
+${activeOutputText}
 
 CHANGES APPLIED:
 ${changesTxt}
@@ -166,8 +193,8 @@ ${result.disclaimer}
           </p>
         </div>
 
-        {/* Style Selector Bar */}
-        <div className="flex items-center justify-center mb-6">
+        {/* Style & Intensity Selector Bar */}
+        <div className="flex flex-col sm:flex-row items-center justify-center gap-3 mb-6">
           <div className="bg-white p-1.5 rounded-2xl border border-gray-200 shadow-sm flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full">
             {STYLES.map((style) => (
               <button
@@ -175,7 +202,7 @@ ${result.disclaimer}
                 onClick={() => {
                   setSelectedStyle(style.id);
                   if (text.trim() && result) {
-                    runHumanize(false, style.id);
+                    runHumanize(false, style.id, selectedIntensity);
                   }
                 }}
                 className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all whitespace-nowrap ${
@@ -185,6 +212,30 @@ ${result.disclaimer}
                 }`}
               >
                 {style.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="bg-white p-1.5 rounded-2xl border border-gray-200 shadow-sm flex items-center gap-1" title="Rewrite Strength">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400 px-2">Level:</span>
+            {INTENSITIES.map((lvl) => (
+              <button
+                key={lvl.id}
+                type="button"
+                onClick={() => {
+                  setSelectedIntensity(lvl.id);
+                  if (text.trim() && result) {
+                    runHumanize(false, selectedStyle, lvl.id);
+                  }
+                }}
+                title={lvl.desc}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all whitespace-nowrap ${
+                  selectedIntensity === lvl.id
+                    ? 'bg-ink text-white shadow-sm'
+                    : 'text-ink-muted hover:text-ink hover:bg-gray-100'
+                }`}
+              >
+                {lvl.label}
               </button>
             ))}
           </div>
@@ -283,16 +334,31 @@ ${result.disclaimer}
 
             {/* Output */}
             <div className="p-6 flex flex-col h-[380px] bg-gray-50/40">
-              <div className="flex items-center justify-between mb-2 gap-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-brand-800">
-                  Humanized Output ({result?.style || selectedStyle})
-                  {result && (
-                    <span className="ml-2 text-[10px] font-semibold text-gray-400">
-                      Var #{(result.variation_seed || 0) + 1}
-                    </span>
+              <div className="flex flex-wrap items-center justify-between mb-2 gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-bold uppercase tracking-wider text-brand-800">
+                    Humanized Output ({result?.style || selectedStyle} • {result?.intensity || selectedIntensity})
+                  </span>
+                  {activeAlternatives.length > 1 && (
+                    <div className="flex items-center gap-1 bg-white border border-gray-200 rounded-lg p-0.5">
+                      {activeAlternatives.map((_, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setActiveAltIdx(idx)}
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition ${
+                            activeAltIdx === idx
+                              ? 'bg-brand-700 text-white'
+                              : 'text-ink-muted hover:bg-gray-100'
+                          }`}
+                        >
+                          Draft {idx + 1}
+                        </button>
+                      ))}
+                    </div>
                   )}
-                </span>
-                {result?.humanized_text && (
+                </div>
+                {activeOutputText && (
                   <div className="flex items-center gap-2.5">
                     <button
                       type="button"
@@ -325,8 +391,8 @@ ${result.disclaimer}
               </div>
 
               <div className="flex-1 overflow-y-auto text-sm text-ink leading-relaxed">
-                {result?.humanized_text ? (
-                  <DiffViewer segments={result.diff_segments} emptyMessage={result.humanized_text} />
+                {activeOutputText ? (
+                  <DiffViewer segments={activeSegments} emptyMessage={activeOutputText} />
                 ) : (
                   <span className="text-gray-400 italic text-xs">
                     Humanized prose with highlighted phrase improvements will appear here.
@@ -335,14 +401,14 @@ ${result.disclaimer}
               </div>
 
               <div className="pt-3 border-t border-gray-100 flex items-center justify-between">
-                <WordCounter text={result?.humanized_text || ''} maxWords={1000} />
+                <WordCounter text={activeOutputText} maxWords={1000} />
               </div>
             </div>
           </div>
 
           <div className="px-6 py-4 bg-gray-50/90 border-t border-gray-100 flex flex-col sm:flex-row items-center justify-between gap-4">
             <span className="text-xs text-ink-muted">
-              Style: <strong>{selectedStyle}</strong> • {STYLES.find((s) => s.id === selectedStyle)?.desc}
+              Style: <strong>{selectedStyle}</strong> ({selectedIntensity}) • {STYLES.find((s) => s.id === selectedStyle)?.desc}
             </span>
 
             <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">

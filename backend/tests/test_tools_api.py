@@ -71,15 +71,12 @@ def test_grammar_empty_and_oversized():
     assert res_over.status_code == 400
 
 
-def test_paraphraser_endpoint():
+def test_paraphraser_removed_endpoint():
     res = client.post("/api/tools/paraphraser", json={
         "text": "The team will commence the project subsequently.",
         "mode": "Fluency"
     })
-    assert res.status_code == 200
-    data = res.json()
-    assert "paraphrased_text" in data
-    assert "diff_segments" in data
+    assert res.status_code == 404
 
 
 def test_ai_detector_endpoint():
@@ -100,18 +97,24 @@ def test_ai_detector_endpoint():
 
 
 def test_ai_humanizer_endpoint():
-    sample = "Furthermore, it is important to note that algorithms process data."
-    res = client.post("/api/tools/ai-humanizer", json={"text": sample, "style": "Natural"})
+    sample = (
+        "Artificial intelligence has become an essential part of modern business operations. "
+        "Organizations adopt automated systems to streamline workflows and reduce operational costs."
+    )
+    res = client.post("/api/tools/ai-humanizer", json={"text": sample, "style": "Natural", "intensity": "Balanced"})
     assert res.status_code == 200
     data = res.json()
-    assert "humanized_text" in data
+    assert data["status"] == "success"
+    assert "humanized_text" in data and len(data["humanized_text"]) > 10
+    assert data["humanized_text"].strip().lower() != sample.strip().lower()
+    assert "alternatives" in data and len(data["alternatives"]) >= 2
     assert "disclaimer" in data
     assert "quality_metrics" in data
     assert len(data["changes_made"]) >= 1
 
     # Regenerate variation check
     res2 = client.post("/api/tools/ai-humanizer", json={
-        "text": sample, "style": "Natural", "regenerate": True, "variation_seed": 1
+        "text": sample, "style": "Natural", "intensity": "Deep", "regenerate": True, "variation_seed": 1
     })
     assert res2.status_code == 200
     assert res2.json()["humanized_text"] != data["humanized_text"]

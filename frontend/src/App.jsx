@@ -11,7 +11,6 @@ import Home from './pages/Home';
 import SimilarityCheck from './pages/SimilarityCheck';
 import PlagiarismCheck from './pages/PlagiarismCheck';
 import GrammarCheck from './pages/GrammarCheck';
-import Paraphraser from './pages/Paraphraser';
 import AIDetector from './pages/AIDetector';
 import AIHumanizer from './pages/AIHumanizer';
 import AlgorithmAnalysis from './pages/AlgorithmAnalysis';
@@ -38,11 +37,10 @@ export default function App() {
                 {/* Home */}
                 <Route path="/" element={<Home />} />
 
-                {/* Six Dedicated Writing & DAA Tools */}
+                {/* Five Dedicated Writing & DAA Tools */}
                 <Route path="/similarity-check" element={<SimilarityCheck />} />
                 <Route path="/plagiarism-check" element={<PlagiarismCheck />} />
                 <Route path="/grammar-check" element={<GrammarCheck />} />
-                <Route path="/paraphraser" element={<Paraphraser />} />
                 <Route path="/ai-detector" element={<AIDetector />} />
                 <Route path="/ai-humanizer" element={<AIHumanizer />} />
 

@@ -584,14 +584,14 @@ def _run_contextual_nlp_rules(text: str, tone: str = "general") -> List[Dict[str
             priority=96,
         )
 
-    # 5. "don't/doesn't/didn't" + inflected verb ("She don't likes", "didn't went")
+    # 5. "don't/dont/doesn't/didn't" + inflected verb ("She don't likes", "He dont", "didn't went")
     for m in re.finditer(
-        r"\b(he|she|it)\s+(don't|do\s+not)\b",
+        r"\b(he|she|it)\s+(don't|dont|do\s+not)\b",
         text,
         re.IGNORECASE,
     ):
         aux = m.group(2)
-        rep = "doesn't" if "'" in aux else "does not"
+        rep = "does not" if " " in aux else "doesn't"
         rep = _preserve_case(aux, rep)
         add(
             category="grammar",
@@ -1050,6 +1050,91 @@ def _run_contextual_nlp_rules(text: str, tone: str = "general") -> List[Dict[str
                 rule_id="TW_PREPOSITION",
                 priority=85,
             )
+
+    # 14b. Quantifier & Countable Noun Agreement ("one of the <singular noun>", "less <plural countable noun>", "a lot of <plural> is")
+    for m in re.finditer(
+        r"\b(one\s+of\s+the)\s+(reason|problem|issue|way|thing|student|book|car|system|method|tool|factor|option|example|country|city|person|company|team|idea|project|feature|result|day|year|best\s+(?:way|thing|option|example|reason))\b(?!\s+(?:is|that|of|in|for|with|and|or)\b\s+[a-z]+s\b)",
+        text,
+        re.IGNORECASE,
+    ):
+        noun = m.group(2)
+        if noun.endswith(" "):
+            continue
+        plural = "people" if noun.lower() == "person" else ("countries" if noun.lower() == "country" else ("cities" if noun.lower() == "city" else noun + "s"))
+        add(
+            category="grammar",
+            start=m.start(2),
+            end=m.end(2),
+            replacements=[plural],
+            message=f"Use plural '{plural}' after '{m.group(1)}'.",
+            explanation="The phrase 'one of the' refers to one item among multiple items and must be followed by a plural noun.",
+            reason="Singular noun used after 'one of the'.",
+            severity="high",
+            confidence=0.94,
+            rule_id="TW_ONE_OF_THE_PLURAL",
+            priority=93,
+        )
+
+    for m in re.finditer(
+        r"\b(less)\s+(people|students|items|things|books|errors|mistakes|options|days|years|hours|minutes|words|issues|problems|friends|cars|companies)\b",
+        text,
+        re.IGNORECASE,
+    ):
+        add(
+            category="grammar",
+            start=m.start(1),
+            end=m.end(1),
+            replacements=[_preserve_case(m.group(1), "fewer")],
+            message=f"Use 'fewer' instead of 'less' before countable plural '{m.group(2)}'.",
+            explanation="'Fewer' is used with countable plural nouns, whereas 'less' is used with uncountable quantities.",
+            reason="Quantifier 'less' paired with countable plural noun.",
+            severity="medium",
+            confidence=0.92,
+            rule_id="TW_FEWER_LESS",
+            priority=88,
+        )
+
+    for m in re.finditer(
+        r"(?:^|[.!?]\s+)(Me\s+and\s+(?:[A-Z][a-z]+|him|her|them))\s+(went|are|were|have|had|will|can|did|went|go|walked|talked|worked|studied)\b",
+        text,
+    ):
+        subj = m.group(1)
+        partner = re.sub(r"^Me\s+and\s+", "", subj)
+        rep = f"{partner} and I"
+        add(
+            category="grammar",
+            start=m.start(1),
+            end=m.end(1),
+            replacements=[rep],
+            message=f"Use subject pronoun '{rep}' before a verb instead of '{subj}'.",
+            explanation="As the grammatical subject of a sentence, place the other person first followed by 'I'.",
+            reason="Object pronoun 'me' used in compound subject position.",
+            severity="high",
+            confidence=0.93,
+            rule_id="TW_COMPOUND_SUBJECT_PRONOUN",
+            priority=92,
+        )
+
+    for m in re.finditer(
+        r"\b(?:a\s+lot\s+of|many|several)\s+[a-z]+s\s+(is|was|has)\b",
+        text,
+        re.IGNORECASE,
+    ):
+        v = m.group(1)
+        fixed = {"is": "are", "was": "were", "has": "have"}[v.lower()]
+        add(
+            category="grammar",
+            start=m.start(1),
+            end=m.end(1),
+            replacements=[_preserve_case(v, fixed)],
+            message=f"Use plural verb '{fixed}' with a plural subject phrase.",
+            explanation="Plural noun phrases introduced by plural quantifiers ('many', 'several', 'a lot of <plural>') require a plural verb.",
+            reason="Plural quantified subject paired with singular verb.",
+            severity="high",
+            confidence=0.93,
+            rule_id="TW_QUANTIFIER_SVA",
+            priority=93,
+        )
 
     # 15. Lowercase standalone pronoun "i"
     for m in re.finditer(r"(?<![A-Za-z0-9_])(i)(?![A-Za-z0-9_])", text):

@@ -8,13 +8,11 @@ Provides:
 2. Strict 7-Point Output Validation Layer (non-empty, non-identical, meaningful
    rewriting ratio, meaning/fact preservation, grammar verification, relevance,
    and style compliance) with automatic 1-time retry on weak LLM responses.
-3. Context-Aware Paraphraser (5 modes: Standard, Fluency, Formal, Simple, Creative)
-   with syntactic restructuring, voice/clause inversion, adverbial fronting,
-   collocation-safe vocabulary enrichment, and genuine Regenerate variation.
-4. Context-Aware AI Humanizer (4 styles: Natural, Conversational, Clear, Professional)
-   with anchor protection, robotic-filler elimination, sentence rhythm shaping,
-   and Regenerate variation.
-5. Independent 14-Feature AI Writing Detector (never rewards or shortcuts TextWise outputs).
+3. Context-Aware AI Humanizer (4 styles: Natural, Conversational, Clear, Professional;
+   3 intensities: Light, Balanced, Deep; multi-draft alternatives) powered by
+   POS tagging (NLTK), frequency-filtered WordNet morphology, syntactic clause
+   restructuring, robotic-filler elimination, and anchor protection.
+4. Independent 14-Feature AI Writing Detector (never rewards or shortcuts TextWise outputs).
 """
 
 from __future__ import annotations
@@ -26,8 +24,15 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+import nltk
 import requests
 from nltk.corpus import wordnet
+
+try:
+    from spellchecker import SpellChecker
+    _FREQ_CHECKER = SpellChecker()
+except Exception:
+    _FREQ_CHECKER = None
 
 from ..algorithms.diff_reconstruction import reconstruct_word_diff
 from ..algorithms.lcs import compute_lcs_tokens
@@ -42,8 +47,8 @@ from .plagiarism_service import _compute_tfidf_cosine, _sentence_semantic_simila
 
 logger = logging.getLogger(__name__)
 
-VALID_PARAPHRASE_MODES = ("Standard", "Fluency", "Formal", "Simple", "Creative")
 VALID_HUMANIZER_STYLES = ("Natural", "Conversational", "Clear", "Professional")
+VALID_HUMANIZER_INTENSITIES = ("Light", "Balanced", "Deep")
 
 
 # ===================== STRUCTURED AI PROVIDER INTERFACE =====================
@@ -286,6 +291,7 @@ def validate_rewritten_output(
     original: str,
     candidate: Optional[str],
     target_mode: str,
+    intensity: str = "Balanced",
 ) -> Dict[str, Any]:
     """
     Validates a rewritten candidate across 7 strict criteria:
@@ -344,7 +350,10 @@ def validate_rewritten_output(
     # Account for protected factual anchors (numbers/formulas/URLs/proper nouns) that MUST remain intact
     anchor_tok_count = sum(len(re.findall(r"\b\w+\b", v)) for grp in anchors.values() for v in grp)
     rewritable_orig_wc = max(3, orig_wc - anchor_tok_count)
-    min_change_pct = 14.0 if rewritable_orig_wc >= 8 else (10.0 if rewritable_orig_wc >= 4 else 5.0)
+    if intensity == "Light":
+        min_change_pct = 8.0 if rewritable_orig_wc >= 8 else (6.0 if rewritable_orig_wc >= 4 else 4.0)
+    else:
+        min_change_pct = 11.0 if rewritable_orig_wc >= 8 else (8.0 if rewritable_orig_wc >= 4 else 4.0)
     # Also compute token change ratio on non-anchor tokens when anchors are present
     meaningfully_changed = not_identical and (
         token_change_pct >= min_change_pct
@@ -499,18 +508,19 @@ def _post_polish_text(text: str) -> str:
         return m.group(0)
 
     polished = re.sub(r"\b(a|an)\s+([A-Za-z][A-Za-z\-]*)\b", _fix_article, text, flags=re.IGNORECASE)
-    # Remove accidental determiner collisions (e.g. "the today's", "the the", "the contemporary schooling")
+    # Remove accidental determiner/article collisions (e.g. "an a must-have", "the today's", "the the")
+    polished = re.sub(r"\b(?:a|an)\s+(a|an)\b", r"\1", polished, flags=re.IGNORECASE)
     polished = re.sub(r"\b(the|a|an)\s+(today's|nowadays|contemporary\s+schooling|modern\s+schooling)\b", r"\2", polished, flags=re.IGNORECASE)
     polished = re.sub(r"\b(the)\s+\1\b", r"\1", polished, flags=re.IGNORECASE)
+    polished = re.sub(r"\b(everyday|daily)\s+(day-to-day|daily)\b", r"\2", polished, flags=re.IGNORECASE)
     polished = re.sub(r"\s+([,.;:!?])", r"\1", polished)
     polished = re.sub(r" {2,}", " ", polished).strip()
     polished = re.sub(r"(^|[.!?]\s+)([a-z])", lambda m: m.group(1) + m.group(2).upper(), polished)
     return polished
 
 
-# ===================== CONTEXT-AWARE LOCAL PARAPHRASER ENGINE =====================
+# ===================== CONTEXT-AWARE LOCAL HUMANIZER ENGINE =====================
 
-# General syntactic restructuring patterns (clause inversion, voice shift, adverbial fronting)
 _PASSIVE_VERBS_IRREGULAR = {
     "transformed": "reshaped",
     "changed": "altered",
@@ -537,612 +547,429 @@ def _apply_syntactic_restructuring(sentence: str, mode: str, seed: int, idx: int
     1. Present-perfect transitive active -> passive inversion:
        "<Subj> has/have (<adv>) <V-ed> <Obj>." -> "<Obj> has/have been <adv_alt> <V_alt> by <Subj>."
     2. Trailing prepositional/adverbial phrase fronting:
-       "<Clause> (from anywhere|in modern...|across...|over time|today|currently)." -> "<Fronted phrase>, <clause>."
-    3. Modal restructuring:
-       "<Subj> can (now) <V> <rest>" -> "<Subj> (now) have/has the ability to / are able to <V> <rest>"
+       "<Clause> (from anywhere|in modern...|across...|over time|today|with ...)." -> "<Fronted phrase>, <clause>."
+    3. Leading dependent clause swap:
+       "(Although|While|Because|Since) <A>, <B>." -> "<B>, though/because <A>."
+    4. Infinitive purpose fronting:
+       "<Subj> <verb> <obj> to <inf_verb> <rest>." -> "To <inf_verb> <rest>, <Subj> <verb> <obj>."
+    5. Modal restructuring:
+       "<Subj> can (now) <V> <rest>" -> "<Subj> (now) are able to / have the flexibility to <V> <rest>"
     """
     s = sentence.strip()
     end_punct = s[-1] if s and s[-1] in ".!?" else "."
     core = s[:-1].strip() if s and s[-1] in ".!?" else s
 
     # Pattern 1: "<NP1> has/have (<adv>) <Verb-ed> <NP2>."
-    # Active <-> Passive voice shift on odd/mode-selected variants
     m_perf = re.match(
         r"^([A-Za-z][A-Za-z\s\-]{1,40}?)\s+(has|have)\s+([a-z]+ly\s+)?([a-z]+ed)\s+(the\s+[A-Za-z0-9\s\-]{3,60}|[a-z][A-Za-z0-9\s\-]{3,60})$",
         core,
     )
-    if m_perf and ((mode in ("Standard", "Formal") and (seed + idx) % 2 == 0) or (mode == "Creative" and (seed + idx) % 2 == 1)):
-        subj, aux, adv, verb_ed, obj = m_perf.group(1).strip(), m_perf.group(2).lower(), (m_perf.group(3) or "").strip(), m_perf.group(4).lower(), m_perf.group(5).strip()
-        # Avoid inverting if subject is pronoun like "It" or "They" or "We"
-        if subj.lower() not in ("it", "this", "that", "they", "we", "you", "i", "he", "she"):
+    if m_perf and ((mode in ("Standard", "Formal") and (seed + idx) % 2 == 0) or (mode in ("Creative", "Fluency") and (seed + idx) % 2 == 1)):
+        subj, _aux, adv, verb_ed, obj = (
+            m_perf.group(1).strip(),
+            m_perf.group(2).lower(),
+            (m_perf.group(3) or "").strip(),
+            m_perf.group(4).lower(),
+            m_perf.group(5).strip(),
+        )
+        if subj.lower() not in ("it", "this", "that", "they", "we", "you", "i", "he", "she") and " to " not in obj.lower():
             alt_verb = _PASSIVE_VERBS_IRREGULAR.get(verb_ed, verb_ed)
             adv_map = {"significantly": "substantially", "greatly": "markedly", "rapidly": "swiftly", "profoundly": "deeply", "dramatically": "sharply"}
             alt_adv = adv_map.get(adv.lower(), adv)
-            # Determine singular/plural auxiliary for new subject (obj)
             last_obj_word = obj.split()[-1].lower()
             new_aux = "have" if (last_obj_word.endswith("s") and not last_obj_word.endswith(("ss", "us", "is"))) else "has"
             obj_cap = obj[0].upper() + obj[1:]
             subj_low = subj[0].lower() + subj[1:] if not subj.isupper() else subj
             adv_part = f"{alt_adv} " if alt_adv else ""
-            restructured = f"{obj_cap} {new_aux} been {adv_part}{alt_verb} by {subj_low}{end_punct}"
-            return restructured, True
+            return f"{obj_cap} {new_aux} been {adv_part}{alt_verb} by {subj_low}{end_punct}", True
 
-    # Pattern 2: Trailing prepositional/adverbial phrase fronting ("... from anywhere", "... over time", "... in modern society")
-    # Skip fronting if the sentence already begins with an introductory comma phrase (e.g. "Taken together, ...")
+    # Pattern 2: Trailing prepositional/adverbial phrase fronting
     has_leading_intro = bool(re.match(r"^[A-Za-z][A-Za-z\s']{1,30},\s+", core))
     m_trail = None if has_leading_intro else re.match(
-        r"^(.{12,}?)\s+(from\s+(?:anywhere|any\s+location|everywhere|home)|across\s+(?:the\s+globe|the\s+world|various\s+[a-z]+)|over\s+(?:time|recent\s+years|the\s+past\s+decade)|in\s+(?:modern|contemporary|today's)\s+[a-z\s]{3,25}|in\s+__ANCHOR\d+__|on\s+__ANCHOR\d+__|under\s+[a-z\s]{4,35})$",
+        r"^(.{12,}?)\s+(from\s+(?:anywhere|any\s+location|everywhere|home)|across\s+(?:the\s+globe|the\s+world|various\s+[a-z]+|multiple\s+[a-z]+|all\s+[a-z]+)|over\s+(?:time|recent\s+years|the\s+past\s+decade)|in\s+(?:modern|contemporary|today's)\s+[a-z\s]{3,28}|in\s+__ANCHOR\d+__|on\s+__ANCHOR\d+__|under\s+[a-z\s]{4,35})$",
         core,
         re.IGNORECASE,
     )
-    if m_trail and (mode in ("Creative", "Fluency") or (seed + idx) % 2 == 1):
+    if m_trail and (mode in ("Creative", "Fluency", "Standard") or (seed + idx) % 2 == 1):
         main_clause = m_trail.group(1).strip()
         trail = m_trail.group(2).strip()
-        # Rephrase trailing "from anywhere" cleanly by mode
         if trail.lower() == "from anywhere":
             trail_opts = {
                 "Standard": ["From any location", "Regardless of location"],
-                "Fluency": ["From virtually anywhere", "No matter where they are"],
+                "Fluency": ["From virtually anywhere", "No matter where users are"],
                 "Formal": ["From any geographic location", "Regardless of physical location"],
-                "Simple": ["From any place", "No matter where they are"],
+                "Simple": ["From any place", "From wherever they are"],
                 "Creative": ["From any corner of the world", "Wherever they happen to be"],
             }
             trail = _pick_variant(trail_opts.get(mode, trail_opts["Standard"]), seed, idx)
         else:
             trail = trail[0].upper() + trail[1:]
-        main_low = main_clause[0].lower() + main_clause[1:] if not re.match(r"^(?:I\b|[A-Z]{2,})", main_clause) else main_clause
+        main_low = main_clause[0].lower() + main_clause[1:] if not re.match(r"^(?:I\b|[A-Z]{2,}|__ANCHOR)", main_clause) else main_clause
         return f"{trail}, {main_low}{end_punct}", True
 
-    # Pattern 3: Modal "can (now) <verb>" restructuring
+    # Pattern 3: Infinitive purpose fronting ("<Clause> to <verb> <rest>") on medium clauses when varied
+    m_inf = None if has_leading_intro else re.match(
+        r"^([A-Za-z][^,;]{12,55}?)\s+(to\s+(?:improve|reduce|streamline|boost|lower|increase|protect|support|save|build|maintain|deliver|achieve|handle|manage|simplify|speed\s+up|create)\s+[a-z][a-z\s\-]{4,45})$",
+        core,
+    )
+    if m_inf and ((seed + idx) % 2 == 0 or mode in ("Fluency", "Formal")):
+        main_clause = m_inf.group(1).strip()
+        inf_phrase = m_inf.group(2).strip()
+        if not re.search(r"\b(?:want|wants|need|needs|try|tries|used|have|has|able|likely|designed|built)\s*$", main_clause, re.IGNORECASE):
+            inf_cap = inf_phrase[0].upper() + inf_phrase[1:]
+            main_low = main_clause[0].lower() + main_clause[1:] if not re.match(r"^(?:I\b|[A-Z]{2,}|__ANCHOR)", main_clause) else main_clause
+            return f"{inf_cap}, {main_low}{end_punct}", True
+
+    # Pattern 4: Modal "can / must <verb>" restructuring
     m_modal = re.match(
-        r"^([A-Za-z][A-Za-z\s\-]{1,30}?)\s+can\s+(now\s+)?([a-z]+)\s+(.+)$",
+        r"^([A-Za-z][A-Za-z\s\-]{1,32}?)\s+(can|must)\s+(now\s+)?([a-z]{3,})\s+(.+)$",
         core,
     )
     if m_modal:
-        subj, now_tok, verb, rest = m_modal.group(1).strip(), bool(m_modal.group(2)), m_modal.group(3), m_modal.group(4).strip()
-        is_plural = subj.lower() in ("they", "we", "you") or (subj.split()[-1].lower().endswith("s") and subj.lower() not in ("this", "it"))
+        subj, modal_w, now_tok, verb, rest = (
+            m_modal.group(1).strip(),
+            m_modal.group(2).lower(),
+            bool(m_modal.group(3)),
+            m_modal.group(4),
+            m_modal.group(5).strip(),
+        )
+        is_plural = subj.lower() in ("they", "we", "you") or (
+            subj.split()[-1].lower().endswith("s") and subj.lower() not in ("this", "it", "business", "process", "analysis", "system")
+        )
         be_verb = "are" if is_plural else "is"
+        need_verb = "need to" if is_plural else "needs to"
         prefix_now = _pick_variant(["Today, ", "Nowadays, ", "At present, "] if mode != "Simple" else ["Now, ", "Today, "], seed, idx) if now_tok else ""
         subj_body = subj[0].lower() + subj[1:] if (prefix_now and not subj.isupper() and subj != "I") else subj
+        if modal_w == "must":
+            if mode == "Formal":
+                return f"{prefix_now}{subj_body} {need_verb} {verb} {rest}{end_punct}", True
+            return f"{prefix_now}{subj_body} have to {verb} {rest}{end_punct}" if is_plural else f"{prefix_now}{subj_body} has to {verb} {rest}{end_punct}", True
         if mode == "Formal":
             return f"{prefix_now}{subj_body} {be_verb} able to {verb} {rest}{end_punct}", True
         if mode == "Fluency":
             adv = _pick_variant(["readily", "seamlessly", "easily"], seed, idx)
             return f"{prefix_now}{subj_body} can {adv} {verb} {rest}{end_punct}", True
-        if mode == "Creative":
-            return f"{prefix_now}{subj_body} have the flexibility to {verb} {rest}{end_punct}", True
+        if mode == "Simple":
+            return f"{prefix_now}{subj_body} can easily {verb} {rest}{end_punct}", True
+        return f"{prefix_now}{subj_body} have the flexibility to {verb} {rest}{end_punct}" if is_plural else f"{prefix_now}{subj_body} now {verb}s {rest}{end_punct}", True
 
     return sentence, False
 
 
-# Register-tailored collocation & lexical rewrite dictionary (safe, non-random, grammatically typed)
-PARAPHRASE_LEXICON: Dict[str, List[Tuple[str, List[str]]]] = {
-    "Standard": [
-        (r"\bthe modern education system\b", ["today's education system", "contemporary schooling", "the current educational framework"]),
-        (r"\bmodern education system\b", ["today's education system", "contemporary education", "the current educational framework"]),
-        (r"\blearning materials\b", ["study resources", "educational materials", "course content"]),
-        (r"\bsignificantly transformed\b", ["substantially reshaped", "meaningfully changed", "deeply modernized"]),
-        (r"\btransformed\b", ["reshaped", "changed", "modernized"]),
-        (r"\bsignificantly\b", ["substantially", "meaningfully", "notably"]),
-        (r"\baccess\b", ["reach", "obtain", "retrieve"]),
-        (r"\bfrom anywhere\b", ["from any location", "regardless of where they are"]),
-        (r"\bstudents\b", ["learners", "students"]),
-        (r"\butilize\b", ["use", "apply"]),
-        (r"\butilizes\b", ["uses", "applies"]),
-        (r"\bcommence\b", ["begin", "start"]),
-        (r"\bsubsequently\b", ["afterward", "later"]),
-        (r"\bdemonstrates\b", ["shows", "illustrates"]),
-        (r"\bsubstantial\b", ["significant", "major"]),
-        (r"\bnumerous\b", ["several", "many"]),
-        (r"\bendeavor\b", ["initiative", "effort"]),
-        (r"\bfacilitate\b", ["support", "enable"]),
-        (r"\bin order to\b", ["to"]),
-        (r"\bdue to the fact that\b", ["because"]),
-    ],
-    "Fluency": [
-        (r"\bthe modern education system\b", ["today's educational landscape", "the modern learning environment"]),
-        (r"\bmodern education system\b", ["today's educational landscape", "modern learning environment"]),
-        (r"\blearning materials\b", ["educational resources", "study materials"]),
-        (r"\bsignificantly transformed\b", ["profoundly reshaped", "fundamentally modernized"]),
-        (r"\btransformed\b", ["reshaped", "revitalized"]),
-        (r"\bsignificantly\b", ["markedly", "profoundly"]),
-        (r"\baccess\b", ["reach", "tap into", "connect with"]),
-        (r"\bfrom anywhere\b", ["from virtually any location", "from wherever they are"]),
-        (r"\bstudents\b", ["learners", "students"]),
-        (r"\butilize\b", ["apply", "work with"]),
-        (r"\butilizes\b", ["applies", "draws on"]),
-        (r"\bcommence\b", ["kick off", "start"]),
-        (r"\bsubsequently\b", ["later on", "soon after"]),
-        (r"\bdemonstrates\b", ["highlights", "reveals"]),
-        (r"\bsubstantial\b", ["meaningful", "considerable"]),
-        (r"\bnumerous\b", ["a variety of", "many"]),
-        (r"\bendeavor\b", ["effort", "project"]),
-        (r"\bfacilitate\b", ["enable", "streamline"]),
-        (r"\bin order to\b", ["to", "so as to"]),
-        (r"\bdue to the fact that\b", ["since", "because"]),
-    ],
-    "Formal": [
-        (r"\bthe modern education system\b", ["the contemporary educational framework", "the modern academic system"]),
-        (r"\bmodern education system\b", ["contemporary educational framework", "modern academic system"]),
-        (r"\blearning materials\b", ["instructional resources", "academic materials"]),
-        (r"\bsignificantly transformed\b", ["substantially transformed", "markedly restructured"]),
-        (r"\btransformed\b", ["restructured", "reconfigured"]),
-        (r"\bsignificantly\b", ["substantially", "considerably"]),
-        (r"\baccess\b", ["obtain", "retrieve", "acquire"]),
-        (r"\bfrom anywhere\b", ["from any geographic location", "irrespective of location"]),
-        (r"\btechnology\b", ["technological innovation", "digital technology"]),
-        (r"\bstart\b", ["initiate", "commence"]),
-        (r"\buse\b", ["employ", "utilize"]),
-        (r"\buses\b", ["employs", "utilizes"]),
-        (r"\bshow\b", ["demonstrate", "illustrate"]),
-        (r"\bshows\b", ["demonstrates", "illustrates"]),
-        (r"\bhelp\b", ["assist", "facilitate"]),
-        (r"\bmany\b", ["numerous", "extensive"]),
-        (r"\bsubsequently\b", ["thereafter", "subsequently"]),
-        (r"\bnow\b", ["presently", "currently"]),
-        (r"\btry\b", ["endeavor", "attempt"]),
-    ],
-    "Simple": [
-        (r"\bthe modern education system\b", ["today's schools and colleges", "modern schools"]),
-        (r"\bmodern education system\b", ["schools and colleges today", "today's schools"]),
-        (r"\blearning materials\b", ["study guides and lessons", "class materials"]),
-        (r"\bsignificantly transformed\b", ["greatly changed", "completely updated"]),
-        (r"\btransformed\b", ["changed", "updated"]),
-        (r"\bsignificantly\b", ["greatly", "a lot"]),
-        (r"\baccess\b", ["get", "open", "use"]),
-        (r"\bfrom anywhere\b", ["from any place", "wherever they are"]),
-        (r"\butilize\b", ["use"]),
-        (r"\butilizes\b", ["uses"]),
-        (r"\bcommence\b", ["start", "begin"]),
-        (r"\bsubsequently\b", ["later", "then"]),
-        (r"\bdemonstrates\b", ["shows"]),
-        (r"\bsubstantial\b", ["big", "large"]),
-        (r"\bnumerous\b", ["many"]),
-        (r"\bendeavor\b", ["work", "task"]),
-        (r"\bfacilitate\b", ["help"]),
-        (r"\bin order to\b", ["to"]),
-        (r"\bdue to the fact that\b", ["because"]),
-    ],
-    "Creative": [
-        (r"\bthe modern education system\b", ["the landscape of modern learning", "the modern classroom experience"]),
-        (r"\bmodern education system\b", ["landscape of modern learning", "modern classroom experience"]),
-        (r"\blearning materials\b", ["knowledge resources", "educational content"]),
-        (r"\bsignificantly transformed\b", ["vividly reshaped", "reimagined"]),
-        (r"\btransformed\b", ["reimagined", "reshaped"]),
-        (r"\bsignificantly\b", ["dramatically", "deeply"]),
-        (r"\baccess\b", ["tap into", "unlock", "explore"]),
-        (r"\bfrom anywhere\b", ["from any corner of the world", "wherever curiosity strikes"]),
-        (r"\bstudents\b", ["learners", "students"]),
-        (r"\butilizes\b", ["harnesses", "draws upon"]),
-        (r"\bcommence\b", ["launch", "kick off"]),
-        (r"\bsubsequently\b", ["in turn", "shortly after"]),
-        (r"\bdemonstrates\b", ["brings to light", "showcases"]),
-        (r"\bsubstantial\b", ["remarkable", "striking"]),
-        (r"\bnumerous\b", ["countless", "a wealth of"]),
-        (r"\bfacilitate\b", ["unlock", "spark"]),
-    ],
-}
-
-# General high-frequency academic/everyday verb & modifier expansions (for unseen domains)
-_GENERAL_SYNONYMS_BY_MODE: Dict[str, List[Tuple[str, List[str]]]] = {
-    "Standard": [
+# Style-tailored general vocabulary matrix for natural rewriting on arbitrary English prose
+_GENERAL_SYNONYMS_BY_STYLE: Dict[str, List[Tuple[str, List[str]]]] = {
+    "Natural": [
+        (r"\bbusiness operations\b", ["company workflows", "everyday operations", "daily business work"]),
+        (r"\boperational costs\b", ["operating expenses", "running costs", "overhead costs"]),
         (r"\bimportant\b", ["essential", "vital", "key"]),
-        (r"\bimprove\b", ["enhance", "strengthen"]),
-        (r"\bimproves\b", ["enhances", "strengthens"]),
-        (r"\bimproved\b", ["enhanced", "strengthened"]),
-        (r"\bprovide\b", ["offer", "deliver"]),
-        (r"\bprovides\b", ["offers", "delivers"]),
-        (r"\bcreate\b", ["build", "develop"]),
-        (r"\bcreated\b", ["built", "developed"]),
-        (r"\bincrease\b", ["raise", "expand"]),
-        (r"\breduce\b", ["lower", "decrease"]),
-        (r"\bquickly\b", ["rapidly", "swiftly"]),
-        (r"\beffectively\b", ["successfully", "efficiently"]),
-        (r"\bvarious\b", ["diverse", "multiple"]),
-        (r"\bprimary\b", ["main", "central"]),
+        (r"\ban\s+essential\b", ["a vital", "a crucial", "a core"]),
+        (r"\bessential\b", ["vital", "crucial", "core"]),
+        (r"\bmodern\b", ["today's", "current", "present-day"]),
+        (r"\bcontemporary\b", ["today's", "current", "modern"]),
+        (r"\borganizations\b", ["companies", "teams", "groups"]),
+        (r"\borganization\b", ["company", "team", "group"]),
+        (r"\bindividuals\b", ["people", "users", "folks"]),
+        (r"\badopt\b", ["use", "bring in", "turn to"]),
+        (r"\badopts\b", ["uses", "turns to", "brings in"]),
+        (r"\badopted\b", ["brought in", "turned to", "picked up"]),
+        (r"\bstreamline\b", ["simplify", "speed up", "smooth out"]),
+        (r"\bstreamlined\b", ["simplified", "smoothed out"]),
+        (r"\bcollaborate\b", ["work together", "team up", "partner"]),
+        (r"\bhas become\b", ["has turned into", "now stands as", "has grown into"]),
+        (r"\bimprove\b", ["strengthen", "boost", "refine"]),
+        (r"\bimproves\b", ["strengthens", "boosts", "refines"]),
+        (r"\bimproved\b", ["strengthened", "refined", "upgraded"]),
+        (r"\bprovide\b", ["offer", "give", "deliver"]),
+        (r"\bprovides\b", ["offers", "gives", "delivers"]),
+        (r"\bcreate\b", ["build", "shape", "craft"]),
+        (r"\bcreated\b", ["built", "crafted", "shaped"]),
+        (r"\bdevelop\b", ["build", "pick up", "grow"]),
+        (r"\bdevelops\b", ["builds", "grows", "shapes"]),
+        (r"\bdeveloped\b", ["built", "shaped", "created"]),
+        (r"\breduce\b", ["cut", "lower", "trim"]),
+        (r"\breduces\b", ["cuts", "lowers", "trims"]),
+        (r"\breduced\b", ["cut down", "lowered", "trimmed"]),
+        (r"\bincrease\b", ["raise", "grow", "lift"]),
+        (r"\bincreased\b", ["raised", "grew", "lifted"]),
+        (r"\beffectively\b", ["well", "smoothly", "reliably"]),
+        (r"\befficiently\b", ["smoothly", "without waste", "quickly"]),
+        (r"\bsignificantly\b", ["noticeably", "clearly", "greatly"]),
+        (r"\bquickly\b", ["fast", "swiftly", "in a hurry"]),
+        (r"\bvarious\b", ["many different", "several", "a mix of"]),
+        (r"\bensure\b", ["make sure", "keep", "see to it that"]),
+        (r"\bensures\b", ["makes sure", "keeps"]),
+        (r"\brequire\b", ["need", "call for"]),
+        (r"\brequires\b", ["needs", "calls for"]),
+        (r"\bachieve\b", ["reach", "hit", "deliver"]),
+        (r"\bachieves\b", ["reaches", "hits", "delivers"]),
+        (r"\bmaintain\b", ["keep", "preserve", "hold onto"]),
+        (r"\bworkflow\b", ["routine", "work process", "flow"]),
+        (r"\bworkflows\b", ["daily routines", "work processes", "processes"]),
+        (r"\bmethod\b", ["approach", "way"]),
+        (r"\bmethods\b", ["approaches", "ways"]),
+        (r"\bsolution\b", ["answer", "fix", "approach"]),
+        (r"\bsolutions\b", ["answers", "fixes", "approaches"]),
+        (r"\bchallenge\b", ["hurdle", "obstacle", "issue"]),
+        (r"\bchallenges\b", ["hurdles", "obstacles", "issues"]),
+        (r"\bbenefit\b", ["advantage", "upside", "gain"]),
+        (r"\bbenefits\b", ["advantages", "upsides", "gains"]),
     ],
-    "Fluency": [
-        (r"\bimportant\b", ["crucial", "vital", "meaningful"]),
-        (r"\bimprove\b", ["elevate", "refine"]),
-        (r"\bimproves\b", ["elevates", "refines"]),
-        (r"\bimproved\b", ["refined", "elevated"]),
-        (r"\bprovide\b", ["supply", "deliver"]),
-        (r"\bprovides\b", ["supplies", "delivers"]),
-        (r"\bcreate\b", ["craft", "generate"]),
-        (r"\bcreated\b", ["crafted", "generated"]),
-        (r"\bquickly\b", ["smoothly", "promptly"]),
-        (r"\bvarious\b", ["a range of", "varied"]),
-    ],
-    "Formal": [
-        (r"(?<!Equally\s)\bimportant\b", ["paramount", "critical", "significant"]),
-        (r"\bimprove\b", ["augment", "optimize"]),
-        (r"\bimproves\b", ["augments", "optimizes"]),
-        (r"\bimproved\b", ["augmented", "optimized"]),
-        (r"\bprovide\b", ["furnish", "deliver"]),
-        (r"\bprovides\b", ["furnishes", "delivers"]),
-        (r"\bcreate\b", ["formulate", "establish"]),
-        (r"\bcreated\b", ["formulated", "established"]),
-        (r"\bbig\b", ["substantial", "considerable"]),
-        (r"\bfast\b", ["expeditious", "rapid"]),
-        (r"\bvarious\b", ["diverse", "numerous"]),
-        (r"\bachieves\b", ["attains", "reaches", "delivers"]),
-        (r"\bachieve\b", ["attain", "reach"]),
-        (r"\baccuracy\b", ["precision", "accuracy"]),
-    ],
-    "Simple": [
-        (r"\bimportant\b", ["key", "main"]),
-        (r"\benhance\b", ["improve", "boost"]),
-        (r"\bfacilitates\b", ["helps", "makes easy"]),
-        (r"\bdemonstrates\b", ["shows"]),
+    "Conversational": [
+        (r"\bmodern\s+business\s+operations\b", ["today's company routines", "the way companies work now", "modern day-to-day work"]),
+        (r"\bbusiness operations\b", ["company routines", "daily business work", "day-to-day work"]),
+        (r"\boperational costs\b", ["running costs", "everyday expenses"]),
+        (r"\bimportant\b", ["huge", "key", "big"]),
+        (r"\ban\s+essential\b", ["a must-have", "a key", "a vital"]),
+        (r"\bessential\b", ["key", "vital", "central"]),
+        (r"\bmodern\b", ["today's", "current"]),
+        (r"\borganizations\b", ["companies", "teams", "businesses"]),
+        (r"\borganization\b", ["company", "team", "business"]),
+        (r"\bindividuals\b", ["people", "folks", "everyone"]),
+        (r"\badopt\b", ["bring in", "use", "pick up"]),
+        (r"\badopts\b", ["uses", "picks up", "turns to"]),
+        (r"\bstreamline\b", ["speed up", "smooth out", "tidy up"]),
+        (r"\bcollaborate\b", ["team up", "work side by side", "work together"]),
+        (r"\bhas become\b", ["has turned into", "is now"]),
+        (r"\bimprove\b", ["make better", "boost", "sharpen"]),
+        (r"\bimproves\b", ["makes better", "boosts", "sharpens"]),
+        (r"\bprovide\b", ["give", "offer", "hand over"]),
         (r"\bprovides\b", ["gives", "offers"]),
+        (r"\bcreate\b", ["make", "build", "put together"]),
+        (r"\bdevelop\b", ["learn", "pick up", "build"]),
+        (r"\breduce\b", ["cut down", "lower", "shrink"]),
+        (r"\breduces\b", ["cuts down", "lowers", "shrinks"]),
+        (r"\beffectively\b", ["well", "smoothly"]),
+        (r"\bsignificantly\b", ["a lot", "in a big way", "noticeably"]),
+        (r"\bvarious\b", ["all kinds of", "plenty of", "different"]),
+        (r"\bensure\b", ["make sure"]),
         (r"\brequire\b", ["need"]),
         (r"\brequires\b", ["needs"]),
-        (r"\bvarious\b", ["different", "many"]),
-        (r"\befficiently\b", ["well", "smoothly"]),
-        (r"\bobtain\b", ["get"]),
+        (r"\bachieve\b", ["reach", "get", "pull off"]),
         (r"\bachieves\b", ["gets", "reaches"]),
-        (r"\bachieve\b", ["get", "reach"]),
+        (r"\bmaintain\b", ["keep up", "keep"]),
+        (r"\bworkflows\b", ["daily tasks", "work routines"]),
+        (r"\bmethods\b", ["ways", "steps"]),
+        (r"\bchallenges\b", ["hurdles", "bumps", "problems"]),
+        (r"\bbenefits\b", ["perks", "pluses", "wins"]),
     ],
-    "Creative": [
-        (r"\bimportant\b", ["pivotal", "defining"]),
-        (r"\bimprove\b", ["enrich", "elevate"]),
-        (r"\bimproves\b", ["enriches", "elevates"]),
-        (r"\bimproved\b", ["enriched", "elevated"]),
-        (r"\bprovide\b", ["deliver", "spark"]),
-        (r"\bprovides\b", ["delivers", "sparks"]),
-        (r"\bcreate\b", ["forge", "shape"]),
-        (r"\bcreated\b", ["forged", "shaped"]),
-        (r"\bvarious\b", ["diverse", "wide-ranging"]),
+    "Clear": [
+        (r"\bimportant\b", ["key", "vital"]),
+        (r"\bessential\b", ["vital", "core", "needed"]),
+        (r"\bmodern\b", ["current", "today's"]),
+        (r"\borganizations\b", ["teams", "companies"]),
+        (r"\borganization\b", ["company", "team"]),
+        (r"\bindividuals\b", ["people", "users"]),
+        (r"\badopt\b", ["use", "apply"]),
+        (r"\badopts\b", ["uses", "applies"]),
+        (r"\bstreamline\b", ["simplify", "speed up"]),
+        (r"\bcollaborate\b", ["work together", "partner"]),
+        (r"\boperational costs\b", ["operating costs", "expenses"]),
+        (r"\bbusiness operations\b", ["daily work", "core operations"]),
+        (r"\bhas become\b", ["is now", "serves as"]),
+        (r"\bimprove\b", ["boost", "better"]),
+        (r"\bimproves\b", ["boosts", "raises"]),
+        (r"\bprovide\b", ["give", "offer"]),
+        (r"\bprovides\b", ["gives", "offers"]),
+        (r"\bdevelop\b", ["learn", "build"]),
+        (r"\breduce\b", ["cut", "lower"]),
+        (r"\breduces\b", ["cuts", "lowers"]),
+        (r"\beffectively\b", ["well", "smoothly"]),
+        (r"\bsignificantly\b", ["greatly", "clearly"]),
+        (r"\bvarious\b", ["many", "several"]),
+        (r"\bensure\b", ["make sure"]),
+        (r"\brequire\b", ["need"]),
+        (r"\brequires\b", ["needs"]),
+        (r"\bachieve\b", ["reach", "get"]),
+        (r"\bachieves\b", ["reaches", "gets"]),
+        (r"\bmaintain\b", ["keep", "hold"]),
+        (r"\bworkflows\b", ["processes", "routines"]),
+    ],
+    "Professional": [
+        (r"\bimportant\b", ["critical", "paramount", "pivotal"]),
+        (r"\bessential\b", ["indispensable", "vital", "foundational"]),
+        (r"\bmodern\b", ["contemporary", "present-day"]),
+        (r"\badopt\b", ["implement", "integrate", "deploy"]),
+        (r"\badopts\b", ["implements", "integrates", "deploys"]),
+        (r"\bstreamline\b", ["optimize", "expedite", "refine"]),
+        (r"\bcollaborate\b", ["partner", "coordinate", "align"]),
+        (r"\boperational costs\b", ["operating expenditures", "overhead expenses"]),
+        (r"\bbusiness operations\b", ["enterprise workflows", "core business processes"]),
+        (r"\bhas become\b", ["now serves as", "has emerged as"]),
+        (r"\bimprove\b", ["enhance", "elevate", "optimize"]),
+        (r"\bimproves\b", ["enhances", "elevates", "optimizes"]),
+        (r"\bprovide\b", ["deliver", "furnish", "supply"]),
+        (r"\bprovides\b", ["delivers", "supplies"]),
+        (r"\bcreate\b", ["establish", "formulate", "build"]),
+        (r"\bdevelop\b", ["cultivate", "acquire", "build"]),
+        (r"\breduce\b", ["lower", "minimize", "curtail"]),
+        (r"\breduces\b", ["lowers", "minimizes", "curtails"]),
+        (r"\bincrease\b", ["expand", "elevate"]),
+        (r"\beffectively\b", ["efficiently", "competently", "reliably"]),
+        (r"\bsignificantly\b", ["substantially", "considerably", "markedly"]),
+        (r"\bvarious\b", ["diverse", "multiple"]),
+        (r"\bensure\b", ["guarantee", "safeguard"]),
+        (r"\brequire\b", ["necessitate", "call for"]),
+        (r"\brequires\b", ["necessitates", "demands"]),
+        (r"\bachieve\b", ["attain", "deliver", "secure"]),
+        (r"\bachieves\b", ["attains", "delivers"]),
+        (r"\bmaintain\b", ["sustain", "preserve", "uphold"]),
+        (r"\bworkflows\b", ["operational pipelines", "execution workflows"]),
+        (r"\bbig\b", ["substantial", "considerable"]),
+        (r"\bfast\b", ["rapid", "expeditious"]),
+        (r"\ba lot of\b|\blots of\b", ["considerable", "extensive"]),
     ],
 }
 
+_PROTECTED_CONTENT_WORDS = {
+    "data", "code", "work", "time", "part", "way", "system", "systems", "software",
+    "model", "models", "user", "users", "team", "teams", "business", "human",
+    "ai", "intelligence", "artificial", "algorithm", "algorithms", "text", "word",
+    "words", "paper", "study", "skills", "costs", "operations", "results", "year",
+    "years", "day", "days", "world", "life", "technology", "learning", "students",
+    "information", "process", "people", "company", "companies", "education",
+    "make", "take", "give", "get", "have", "has", "had", "do", "does", "did",
+    "be", "is", "are", "was", "were", "been", "being", "can", "could", "will",
+    "would", "should", "may", "might", "must", "shall", "seem", "seems",
+    "mean", "means", "meant", "everyday", "daily", "recent",
+}
 
-def _wordnet_safe_adverb_adj_enrich(sentence: str, seed: int) -> Tuple[str, bool]:
+
+def _conjugate_verb(base: str, tag: str) -> str:
+    """Inflects a regular lowercase verb lemma to match Penn Treebank VBZ / VBD / VBN / VBG."""
+    b = base.lower()
+    if tag == "VBZ":
+        if b.endswith(("s", "sh", "ch", "x", "z", "o")):
+            return b + "es"
+        if b.endswith("y") and len(b) >= 2 and b[-2] not in "aeiou":
+            return b[:-1] + "ies"
+        return b + "s"
+    if tag in ("VBD", "VBN"):
+        if b.endswith("e"):
+            return b + "d"
+        if b.endswith("y") and len(b) >= 2 and b[-2] not in "aeiou":
+            return b[:-1] + "ied"
+        return b + "ed"
+    if tag == "VBG":
+        if b.endswith("ie"):
+            return b[:-2] + "ying"
+        if b.endswith("e") and not b.endswith("ee"):
+            return b[:-1] + "ing"
+        return b + "ing"
+    return b
+
+
+def _wn_pos_from_penn(tag: str) -> Optional[str]:
+    if tag.startswith("JJ"):
+        return wordnet.ADJ
+    if tag.startswith("RB"):
+        return wordnet.ADV
+    if tag in ("VB", "VBP", "VBZ", "VBD", "VBN", "VBG"):
+        return wordnet.VERB
+    return None
+
+
+def _wordnet_pos_enrich(
+    sentence: str,
+    style: str,
+    seed: int,
+    max_replacements: int = 3,
+    skip_words: Optional[Set[str]] = None,
+) -> Tuple[str, bool]:
     """
-    Secondary guarded WordNet enrichment ONLY for standalone adverbs/adjectives
-    when syntactic + lexicon rules changed very little of the sentence.
+    POS-tagged, frequency-filtered WordNet lexical variation for arbitrary English prose.
+    Replaces safe content verbs, adjectives, and adverbs while preserving Penn Treebank
+    inflection and skipping protected nouns, technical terms, and rare dictionary words.
     """
-    words = sentence.split()
-    changed = False
-    out: List[str] = []
-    for idx, w in enumerate(words):
-        m = re.match(r"^([A-Za-z]+)(.*)$", w)
-        if not m:
-            out.append(w)
+    raw_tokens = re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?|__ANCHOR\d+__|[^\w\s]|\s+", sentence)
+    word_indices = [
+        i for i, t in enumerate(raw_tokens)
+        if re.fullmatch(r"[A-Za-z]+", t)
+    ]
+    if len(word_indices) < 2:
+        return sentence, False
+
+    words_only = [raw_tokens[i] for i in word_indices]
+    try:
+        tagged = nltk.pos_tag(words_only)
+    except Exception:
+        return sentence, False
+
+    replaced_count = 0
+    seen_skipped = {w.lower() for w in (skip_words or set())}
+
+    for pos_idx, (tok, tag) in enumerate(tagged):
+        if replaced_count >= max_replacements:
+            break
+        low = tok.lower()
+        # Keep short words, capitalized proper words mid-sentence, already-rewritten words, or protected terms intact
+        if len(low) < 4 or low in _PROTECTED_CONTENT_WORDS or low in seen_skipped:
             continue
-        stem, tail = m.group(1), m.group(2)
-        low = stem.lower()
-        # Only enrich long descriptive -ly adverbs or adjectives (>= 7 chars) that aren't capitalized
-        if not changed and not stem[0].isupper() and len(low) >= 7 and low.endswith("ly"):
-            syns = wordnet.synsets(low, pos=wordnet.ADV)
-            cands = []
-            for syn in syns[:2]:
-                for lem in syn.lemmas():
-                    name = lem.name().replace("_", " ")
-                    if " " not in name and name.lower() != low and name.isalpha() and len(name) >= 5:
-                        cands.append(name.lower())
-            cands = list(dict.fromkeys(cands))
-            if cands:
-                rep = cands[seed % len(cands)]
-                out.append(rep + tail)
-                changed = True
-                continue
-        out.append(w)
-    return " ".join(out), changed
+        if pos_idx > 0 and tok[0].isupper():
+            continue
+        # Only rewrite common POS categories (adjectives, adverbs, non-auxiliary lexical verbs)
+        wn_pos = _wn_pos_from_penn(tag)
+        if not wn_pos:
+            continue
 
+        # Look up top WordNet synset for the stem
+        morph = wordnet.morphy(low, wn_pos) or low
+        syns = wordnet.synsets(morph, pos=wn_pos)
+        if not syns:
+            continue
 
-def _local_paraphrase_pipeline(text: str, mode: str, variation_seed: int = 0) -> Tuple[str, List[str]]:
-    """
-    Context-aware local paraphrasing pipeline combining:
-    1. Anchor protection (numbers, formulas, URLs, acronyms)
-    2. Grammatical clause & voice restructuring
-    3. Mode-tailored collocation-safe phrasing & conjugation
-    4. Multi-sentence flow synthesis (in Fluency/Creative)
-    5. Grammar & article post-polishing
-    """
-    changes_made: List[str] = []
-    paragraphs = [p.strip() for p in re.split(r"\n\s*\n+", text) if p.strip()]
-    if not paragraphs:
-        paragraphs = [text.strip()]
+        cands: List[str] = []
+        for syn in syns[:2]:
+            for lem in syn.lemmas():
+                name = lem.name().replace("_", " ").lower()
+                if (
+                    " " not in name
+                    and name.isalpha()
+                    and 4 <= len(name) <= 13
+                    and name != morph
+                    and name != low
+                    and name not in _PROTECTED_CONTENT_WORDS
+                ):
+                    # Inflect verb candidates back to sentence's tense/agreement tag
+                    inflected = _conjugate_verb(name, tag) if wn_pos == wordnet.VERB else name
+                    if inflected == low:
+                        continue
+                    # Frequency gate: only keep natural everyday words present in English word frequency table
+                    if _FREQ_CHECKER is not None:
+                        freq = _FREQ_CHECKER.word_frequency.dictionary.get(inflected, 0)
+                        base_freq = _FREQ_CHECKER.word_frequency.dictionary.get(name, 0)
+                        if freq < 40 and base_freq < 80:
+                            continue
+                    cands.append(inflected)
 
-    lexicon = PARAPHRASE_LEXICON.get(mode, PARAPHRASE_LEXICON["Standard"])
-    general_lex = _GENERAL_SYNONYMS_BY_MODE.get(mode, _GENERAL_SYNONYMS_BY_MODE["Standard"])
-    combined_rules = lexicon + general_lex
+        cands = list(dict.fromkeys(cands))
+        if not cands:
+            continue
 
-    rewritten_paragraphs: List[str] = []
-    global_idx = 0
+        # Style nudge: Clear prefers shorter words, Professional prefers slightly longer crisp words
+        if style == "Clear":
+            cands.sort(key=len)
+        elif style == "Professional":
+            cands.sort(key=lambda w: (-min(10, len(w)), w))
 
-    for para in paragraphs:
-        protected_para, anchors = _protect_anchors(para)
-        sentences = _split_sentences_preserve(protected_para)
-        out_sentences: List[str] = []
+        choice = cands[(seed + pos_idx) % len(cands)]
+        if tok[0].isupper():
+            choice = choice[0].upper() + choice[1:]
+        raw_tokens[word_indices[pos_idx]] = choice
+        seen_skipped.add(low)
+        seen_skipped.add(choice.lower())
+        replaced_count += 1
 
-        for s in sentences:
-            curr = s
-            # Step 1: Syntactic restructuring (voice shift / adverbial fronting / modal frame)
-            restructured, did_restructure = _apply_syntactic_restructuring(curr, mode=mode, seed=variation_seed, idx=global_idx)
-            if did_restructure:
-                curr = restructured
-                changes_made.append(f"Restructured sentence clause order ({mode} mode)")
+    if replaced_count == 0:
+        return sentence, False
+    return "".join(raw_tokens), True
 
-            # Step 2: Collocation-safe multi-word & lexical phrasing
-            lex_hits = 0
-            for pat, options in combined_rules:
-                if re.search(pat, curr, flags=re.IGNORECASE):
-                    choice = _pick_variant(options, variation_seed + lex_hits, global_idx)
-                    def _case_rep(m: re.Match, rep: str = choice) -> str:
-                        orig = m.group(0)
-                        if orig[0].isupper() and rep:
-                            return rep[0].upper() + rep[1:]
-                        return rep
-                    new_curr = re.sub(pat, _case_rep, curr, flags=re.IGNORECASE)
-                    if new_curr != curr:
-                        curr = new_curr
-                        lex_hits += 1
-            if lex_hits > 0:
-                changes_made.append(f"Substituted {lex_hits} context-appropriate phrase(s) for {mode} tone")
-
-            # Step 3: If sentence still unchanged, apply guarded WordNet adverb/adjective enrichment
-            if curr.strip().lower() == s.strip().lower():
-                wn_curr, did_wn = _wordnet_safe_adverb_adj_enrich(curr, seed=variation_seed + global_idx)
-                if did_wn:
-                    curr = wn_curr
-                    changes_made.append("Applied WordNet context-checked vocabulary variation")
-
-            curr = _restore_anchors(curr, anchors)
-            curr = _post_polish_text(curr)
-            out_sentences.append(curr)
-            global_idx += 1
-
-        # Step 4: Fluency / Formal inter-sentence transition smoothing when 2+ sentences exist
-        if len(out_sentences) >= 2 and mode in ("Fluency", "Formal", "Creative"):
-            second = out_sentences[1]
-            connectors = {
-                "Fluency": ["As a result, ", "Consequently, ", "In turn, "],
-                "Formal": ["Consequently, ", "Accordingly, ", "As a result, "],
-                "Creative": ["Because of this shift, ", "As a result, ", "Consequently, "],
-            }
-            if not re.match(r"^(?:As a result|Consequently|Accordingly|Today|Nowadays|At present|From |Wherever|No matter|Because )", second):
-                conn = _pick_variant(connectors[mode], variation_seed, 1)
-                low_second = second[0].lower() + second[1:] if not re.match(r"^(?:I\b|[A-Z]{2,})", second) else second
-                out_sentences[1] = conn + low_second
-                changes_made.append(f"Added smooth inter-sentence transition ({mode} mode)")
-
-        rewritten_paragraphs.append(" ".join(out_sentences))
-
-    final_text = "\n\n".join(rewritten_paragraphs)
-    unique_changes = list(dict.fromkeys(changes_made)) or [f"Adjusted phrasing for {mode} mode"]
-    return final_text, unique_changes
-
-
-PARAPHRASE_MODE_PROMPTS = {
-    "Standard": "Rewrite in a balanced, clear way using different sentence structures and varied vocabulary while keeping the exact meaning.",
-    "Fluency": "Rewrite to maximize natural reading flow, grammatical smoothness, and seamless transitions between clauses.",
-    "Formal": "Rewrite in a polished academic/professional register. Avoid casual contractions and slang while maintaining precision.",
-    "Simple": "Rewrite in clear, straightforward everyday English using concise sentences and accessible vocabulary without losing any facts.",
-    "Creative": "Rewrite with expressive sentence structures and fresh phrasing while strictly preserving all facts, names, dates, and numbers.",
-}
-
-
-def paraphrase_text(
-    text: str,
-    mode: str = "Standard",
-    regenerate: bool = False,
-    variation_seed: int = 0,
-) -> Dict[str, Any]:
-    """
-    Context-aware Paraphraser across 5 modes (Standard, Fluency, Formal, Simple, Creative).
-    Supports external OpenAI/Gemini with 7-point output validation + 1 retry, and a genuine
-    context-aware local NLP restructuring pipeline when unconfigured.
-    """
-    t0 = time.perf_counter()
-    if mode not in VALID_PARAPHRASE_MODES:
-        raise ValueError(f"Unsupported paraphrasing mode '{mode}'. Valid modes: {', '.join(VALID_PARAPHRASE_MODES)}.")
-
-    configured, provider = is_ai_service_configured()
-    seed = int(variation_seed or 0) + (1 if regenerate and variation_seed == 0 else 0)
-    mode_instruction = PARAPHRASE_MODE_PROMPTS[mode]
-
-    # Case 1: External AI Provider Configured
-    if configured:
-        temp = min(0.95, 0.72 + (seed % 4) * 0.06)
-        regen_clause = (
-            f" Generate a fresh alternative variation (#{seed + 1}) with noticeably different sentence phrasing."
-            if (regenerate or seed > 0)
-            else ""
-        )
-        system_prompt = (
-            f"You are TextWise Paraphraser operating in '{mode}' mode. {mode_instruction}{regen_clause} "
-            f"Strictly preserve all numbers, percentages, dates, names, and technical terms. "
-            f"Return ONLY the rewritten text with no introductory commentary or quotes."
-        )
-        res = generate_with_provider(text, system_prompt, temperature=temp)
-        if not res.ok:
-            # Provider failed (invalid key, timeout, rate limit, network, malformed) — never hide failure!
-            exec_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-            return {
-                "original_text": text,
-                "paraphrased_text": "",
-                "mode": mode,
-                "original_word_count": count_words(text),
-                "paraphrased_word_count": 0,
-                "diff_segments": [],
-                "engine_configured": True,
-                "status": "failed",
-                "provider_used": res.provider,
-                "model_used": res.model,
-                "validation_passed": False,
-                "meaning_preserved": False,
-                "validation_details": {"error_code": res.error_code},
-                "changes_made": [],
-                "warnings": [res.error_message or "External AI provider failed."],
-                "can_retry": True,
-                "variation_seed": seed,
-                "execution_time_ms": exec_ms,
-                "status_note": f"{res.provider} request failed ({res.error_code}): {res.error_message} Please retry or check your API configuration.",
-            }
-
-        val = validate_rewritten_output(text, res.text, target_mode=mode)
-        if not val["passed"]:
-            # Retry once with stronger restructuring instructions
-            retry_prompt = (
-                f"{system_prompt} IMPORTANT: Your previous attempt failed quality validation ({'; '.join(val['failure_reasons'])}). "
-                f"You MUST restructure sentence syntax and vocabulary rather than keeping the original phrasing, while preserving all facts and numbers."
-            )
-            res_retry = generate_with_provider(text, retry_prompt, temperature=min(0.98, temp + 0.12))
-            if res_retry.ok:
-                val_retry = validate_rewritten_output(text, res_retry.text, target_mode=mode)
-                if val_retry["passed"]:
-                    res = res_retry
-                    val = val_retry
-                else:
-                    # Second attempt also failed validation -> do not return original text as success
-                    exec_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-                    return {
-                        "original_text": text,
-                        "paraphrased_text": "",
-                        "mode": mode,
-                        "original_word_count": count_words(text),
-                        "paraphrased_word_count": 0,
-                        "diff_segments": [],
-                        "engine_configured": True,
-                        "status": "failed",
-                        "provider_used": res_retry.provider,
-                        "model_used": res_retry.model,
-                        "validation_passed": False,
-                        "meaning_preserved": val_retry["meaning_preserved"],
-                        "validation_details": val_retry,
-                        "changes_made": [],
-                        "warnings": val_retry["failure_reasons"] + val_retry["warnings"],
-                        "can_retry": True,
-                        "variation_seed": seed,
-                        "execution_time_ms": exec_ms,
-                        "status_note": f"A satisfactory {mode} rewrite could not be validated after retry ({'; '.join(val_retry['failure_reasons'])}). Please retry.",
-                    }
-            else:
-                exec_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-                return {
-                    "original_text": text,
-                    "paraphrased_text": "",
-                    "mode": mode,
-                    "original_word_count": count_words(text),
-                    "paraphrased_word_count": 0,
-                    "diff_segments": [],
-                    "engine_configured": True,
-                    "status": "failed",
-                    "provider_used": res_retry.provider,
-                    "model_used": res_retry.model,
-                    "validation_passed": False,
-                    "meaning_preserved": False,
-                    "validation_details": val,
-                    "changes_made": [],
-                    "warnings": val["failure_reasons"] + [res_retry.error_message or "Retry request failed."],
-                    "can_retry": True,
-                    "variation_seed": seed,
-                    "execution_time_ms": exec_ms,
-                    "status_note": f"Initial output failed validation and retry failed ({res_retry.error_code}). Please retry.",
-                }
-
-        diff = reconstruct_word_diff(text, res.text)
-        exec_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        return {
-            "original_text": text,
-            "paraphrased_text": res.text,
-            "mode": mode,
-            "original_word_count": count_words(text),
-            "paraphrased_word_count": count_words(res.text),
-            "diff_segments": diff["segments_b"],
-            "engine_configured": True,
-            "status": "success",
-            "provider_used": res.provider,
-            "model_used": res.model,
-            "validation_passed": True,
-            "meaning_preserved": val["meaning_preserved"],
-            "validation_details": val,
-            "changes_made": [f"Context-aware {mode} rewrite generated via {res.provider} ({res.model})"],
-            "warnings": val["warnings"],
-            "can_retry": True,
-            "variation_seed": seed,
-            "execution_time_ms": exec_ms,
-            "status_note": f"Rewritten using {res.provider} ({res.model}) in {mode} mode and verified by 7-point output validation.",
-        }
-
-    # Case 2: No external AI key configured -> Local Context-Aware NLP Restructuring Engine
-    local_rewritten, changes_made = _local_paraphrase_pipeline(text, mode=mode, variation_seed=seed)
-    val = validate_rewritten_output(text, local_rewritten, target_mode=mode)
-
-    # If first seed produced insufficient variation, automatically try an alternate seed once
-    if not val["passed"]:
-        alt_rewritten, alt_changes = _local_paraphrase_pipeline(text, mode=mode, variation_seed=seed + 1)
-        alt_val = validate_rewritten_output(text, alt_rewritten, target_mode=mode)
-        if alt_val["passed"] or alt_val["token_change_pct"] > val["token_change_pct"]:
-            local_rewritten, changes_made, val = alt_rewritten, alt_changes, alt_val
-
-    exec_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-    if not val["passed"]:
-        # Never present unchanged or invalid text as a successful rewrite
-        return {
-            "original_text": text,
-            "paraphrased_text": "",
-            "mode": mode,
-            "original_word_count": count_words(text),
-            "paraphrased_word_count": 0,
-            "diff_segments": [],
-            "engine_configured": False,
-            "status": "failed",
-            "provider_used": "Local Context-Aware NLP Engine",
-            "model_used": "local-syntactic-wordnet-v2",
-            "validation_passed": False,
-            "meaning_preserved": val["meaning_preserved"],
-            "validation_details": val,
-            "changes_made": changes_made,
-            "warnings": val["failure_reasons"] + [
-                "Advanced AI rewriting is unavailable without an external API key. Configure OPENAI_API_KEY or GEMINI_API_KEY for arbitrary-domain rewriting."
-            ],
-            "can_retry": True,
-            "variation_seed": seed,
-            "execution_time_ms": exec_ms,
-            "status_note": (
-                "Local NLP engine could not generate a sufficiently distinct valid paraphrase for this short/specialized input. "
-                "Configure OPENAI_API_KEY or GEMINI_API_KEY in backend/.env for full generative rewriting."
-            ),
-        }
-
-    diff = reconstruct_word_diff(text, local_rewritten)
-    return {
-        "original_text": text,
-        "paraphrased_text": local_rewritten,
-        "mode": mode,
-        "original_word_count": count_words(text),
-        "paraphrased_word_count": count_words(local_rewritten),
-        "diff_segments": diff["segments_b"],
-        "engine_configured": False,
-        "status": "success",
-        "provider_used": "Local Context-Aware NLP Engine",
-        "model_used": "local-syntactic-wordnet-v2",
-        "validation_passed": True,
-        "meaning_preserved": val["meaning_preserved"],
-        "validation_details": val,
-        "changes_made": changes_made,
-        "warnings": val["warnings"],
-        "can_retry": True,
-        "variation_seed": seed,
-        "execution_time_ms": exec_ms,
-        "status_note": (
-            f"External AI provider unconfigured; rewritten using Local Syntactic & WordNet Engine ({mode} mode, variation #{seed + 1}). "
-            "Limitation: rule/collocation coverage is narrower than LLM models. Set OPENAI_API_KEY or GEMINI_API_KEY for full AI rewriting."
-        ),
-    }
-
-
-# ===================== AI HUMANIZER (CONTEXT-AWARE ENGINE) =====================
 
 DISCOURSE_TRANSFORMS: Dict[str, List[Tuple[str, List[str]]]] = {
     "Natural": [
         (r"^Furthermore,\s*it is important to note that\s+", ["Beyond that, ", "It's also worth noting that ", "Another key point is that "]),
         (r"^It is important to note that\s+", ["Worth keeping in mind is that ", "Notably, ", "One key detail is that "]),
         (r"^Furthermore,\s*", ["Also, ", "On top of that, ", "Beyond this, "]),
-        (r"^Moreover,\s*", ["Even more importantly, ", "Plus, ", "In the same vein, "]),
+        (r"^Moreover,\s*", ["Even more importantly, ", "Plus, ", "Along those lines, "]),
         (r"^Additionally,\s*", ["On top of that, ", "Alongside this, ", "Another point is that "]),
         (r"^Consequently,\s*", ["As a result, ", "Because of this, ", "That means "]),
         (r"^In conclusion,\s*", ["All told, ", "Taken together, ", "Looking at the full picture, "]),
@@ -1152,8 +979,8 @@ DISCOURSE_TRANSFORMS: Dict[str, List[Tuple[str, List[str]]]] = {
     "Conversational": [
         (r"^Furthermore,\s*it is important to note that\s+", ["Here's the thing: ", "On top of that, ", "Another thing to keep in mind is that "]),
         (r"^It is important to note that\s+", ["Here's what matters: ", "Keep in mind that ", "The key takeaway is that "]),
-        (r"^Furthermore,\s*", ["Plus, ", "And here's another thing — ", "On top of that, "]),
-        (r"^Moreover,\s*", ["What's more, ", "Even better, ", "And honestly, "]),
+        (r"^Furthermore,\s*", ["Plus, ", "On top of that, ", "And here's another thing — "]),
+        (r"^Moreover,\s*", ["What's more, ", "Even better, ", "Honestly, "]),
         (r"^Additionally,\s*", ["Also, ", "Plus, ", "Along with that, "]),
         (r"^Consequently,\s*", ["So naturally, ", "That's why ", "Because of that, "]),
         (r"^In conclusion,\s*", ["At the end of the day, ", "To put it simply, ", "Wrapping things up, "]),
@@ -1284,11 +1111,16 @@ CONTRACTION_COLLAPSE = [
 def _local_humanize_pipeline(
     text: str,
     style: str,
+    intensity: str = "Balanced",
     variation_seed: int = 0,
 ) -> Tuple[str, List[str]]:
     """
-    Context-aware deterministic humanizing pipeline producing distinct stylistic
-    outputs across Natural, Conversational, Clear, and Professional styles.
+    Context-aware deterministic humanizing pipeline combining:
+    1. Anchor & proper-noun protection
+    2. Formulaic AI transition replacement & register voice contraction control
+    3. Syntactic voice/clause inversion, adverbial/infinitive fronting & sentence splitting
+    4. Style-curated vocabulary rewriting + NLTK POS-tagged, frequency-gated WordNet variation
+    5. Contextual grammar & article post-polishing
     """
     changes_made: List[str] = []
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n+", text) if p.strip()]
@@ -1297,10 +1129,12 @@ def _local_humanize_pipeline(
 
     disc_rules = DISCOURSE_TRANSFORMS.get(style, DISCOURSE_TRANSFORMS["Natural"])
     phrase_rules = STYLE_PHRASE_REWRITES.get(style, STYLE_PHRASE_REWRITES["Natural"])
-    general_rules = _GENERAL_SYNONYMS_BY_MODE.get(
-        {"Natural": "Fluency", "Conversational": "Simple", "Clear": "Simple", "Professional": "Formal"}.get(style, "Standard"),
-        [],
-    )
+    general_rules = _GENERAL_SYNONYMS_BY_STYLE.get(style, _GENERAL_SYNONYMS_BY_STYLE["Natural"])
+
+    # Intensity controls depth of phrase + POS WordNet rewriting
+    max_phrase_hits = {"Light": 2, "Balanced": 4, "Deep": 7}.get(intensity, 4)
+    wn_budget = {"Light": 2, "Balanced": 4, "Deep": 6}.get(intensity, 4)
+    restructure_mode = {"Natural": "Fluency", "Conversational": "Simple", "Clear": "Standard", "Professional": "Formal"}.get(style, "Standard")
 
     rewritten_paragraphs: List[str] = []
     sent_global_idx = 0
@@ -1313,6 +1147,7 @@ def _local_humanize_pipeline(
         for s in sentences:
             curr = s
             before = curr
+            swapped_targets: Set[str] = set()
 
             # 1. Discourse / robotic starter replacement
             for pat, options in disc_rules:
@@ -1324,36 +1159,58 @@ def _local_humanize_pipeline(
                     changes_made.append(f"Replaced formulaic sentence transition ({style} voice)")
                     break
 
-            # 2. Syntactic restructuring when sentence matches active/modal/adverbial patterns
-            restructured, did_restructure = _apply_syntactic_restructuring(
-                curr,
-                mode={"Natural": "Fluency", "Conversational": "Simple", "Clear": "Standard", "Professional": "Formal"}.get(style, "Standard"),
-                seed=variation_seed,
-                idx=sent_global_idx,
-            )
-            if did_restructure:
-                curr = restructured
-                changes_made.append(f"Varied sentence structure for {style} flow")
+            # 2. Syntactic restructuring (apply on Balanced/Deep, or optionally on Light every other sentence)
+            if intensity != "Light" or (variation_seed + sent_global_idx) % 2 == 0:
+                restructured, did_restructure = _apply_syntactic_restructuring(
+                    curr,
+                    mode=restructure_mode,
+                    seed=variation_seed,
+                    idx=sent_global_idx,
+                )
+                if did_restructure:
+                    curr = restructured
+                    changes_made.append(f"Varied sentence structure for {style} flow")
 
-            # 3. Style-specific contextual phrase rewrites + general vocabulary tuning
+            # 3. Style-specific contextual phrase rewrites + general curated vocabulary tuning
             phrase_hits = 0
-            for pat, options in (phrase_rules + general_rules):
+            combined = phrase_rules + general_rules
+            # Rotate rule traversal subtly on higher variation seeds while keeping priority phrase rules first
+            ordered_general = general_rules[(variation_seed * 3) % len(general_rules):] + general_rules[:(variation_seed * 3) % len(general_rules)] if general_rules else []
+            for pat, options in (phrase_rules + ordered_general):
+                if phrase_hits >= max_phrase_hits:
+                    break
                 if re.search(pat, curr, flags=re.IGNORECASE):
                     choice = _pick_variant(options, variation_seed + phrase_hits, sent_global_idx)
                     def _apply_case(m: re.Match, rep: str = choice) -> str:
                         orig = m.group(0)
-                        if orig[0].isupper() and rep:
+                        if orig and orig[0].isupper() and rep:
                             return rep[0].upper() + rep[1:]
                         return rep
-                    new_curr = re.sub(pat, _apply_case, curr, flags=re.IGNORECASE)
+                    new_curr = re.sub(pat, _apply_case, curr, count=1, flags=re.IGNORECASE)
                     if new_curr != curr:
                         curr = new_curr
                         phrase_hits += 1
+                        for w in choice.split():
+                            swapped_targets.add(w.lower())
             if phrase_hits > 0:
                 changes_made.append(f"Refined {phrase_hits} stiff/verbose phrase(s) for {style} tone")
 
-            # 4. Voice contraction & sentence cadence shaping
-            if style == "Conversational":
+            # 4. POS-tagged frequency-filtered WordNet rewriting (fills remaining budget so arbitrary inputs always rewrite)
+            remaining_budget = max(1 if curr == before else 0, wn_budget - phrase_hits)
+            if remaining_budget > 0:
+                wn_curr, did_wn = _wordnet_pos_enrich(
+                    curr,
+                    style=style,
+                    seed=variation_seed + sent_global_idx,
+                    max_replacements=remaining_budget,
+                    skip_words=swapped_targets,
+                )
+                if did_wn:
+                    curr = wn_curr
+                    changes_made.append(f"Applied POS-tagged context vocabulary variation ({intensity} intensity)")
+
+            # 5. Voice contraction & sentence cadence shaping
+            if style == "Conversational" or (style == "Natural" and intensity == "Deep"):
                 for pat, rep in CONTRACTION_COLLAPSE:
                     if re.search(pat, curr, flags=re.IGNORECASE):
                         curr = re.sub(
@@ -1362,7 +1219,7 @@ def _local_humanize_pipeline(
                             curr,
                             flags=re.IGNORECASE,
                         )
-                        changes_made.append("Applied natural conversational contractions")
+                        changes_made.append("Applied natural contractions for authentic flow")
             elif style == "Professional":
                 for pat, rep in CONTRACTION_EXPAND:
                     if re.search(pat, curr, flags=re.IGNORECASE):
@@ -1372,26 +1229,26 @@ def _local_humanize_pipeline(
                             curr,
                             flags=re.IGNORECASE,
                         )
-                        changes_made.append("Expanded contractions for formal executive register")
+                        changes_made.append("Expanded contractions for formal register")
 
-            # 5. Split overly dense multi-clause sentences (>24 words) in Clear/Conversational
-            if style in ("Clear", "Conversational") and len(curr.split()) > 24:
-                split_m = re.search(r",\s+(which|while|whereas|and\s+(?:this|it|they))\s+", curr)
+            # 6. Split dense multi-clause sentences to boost human burstiness
+            word_thresh = 19 if intensity == "Deep" else 24
+            if style in ("Clear", "Conversational", "Natural") and len(curr.split()) > word_thresh:
+                split_m = re.search(r",?\s+(which|while|whereas|and\s+(?:this|it|they|reduce|streamline|boost))\s+", curr)
                 if split_m:
-                    idx = split_m.start()
-                    first_half = curr[:idx].strip() + "."
+                    idx_s = split_m.start()
+                    first_half = curr[:idx_s].rstrip(" ,") + "."
+                    conj = split_m.group(1).lower()
                     rest_raw = curr[split_m.end():].strip()
-                    second_half = ("This " + rest_raw) if split_m.group(1).lower() == "which" else (rest_raw[0].upper() + rest_raw[1:] if rest_raw else "")
-                    if second_half:
+                    if conj == "which":
+                        second_half = "This " + rest_raw
+                    elif conj in ("while", "whereas"):
+                        second_half = "At the same time, " + rest_raw
+                    else:
+                        second_half = (rest_raw[0].upper() + rest_raw[1:]) if rest_raw else ""
+                    if second_half and len(first_half.split()) >= 5 and len(second_half.split()) >= 4:
                         curr = f"{first_half} {second_half}"
-                        changes_made.append("Split dense multi-clause sentence for readability")
-
-            # 6. Fallback guarded adverb/adjective enrichment if sentence still untouched
-            if curr == before:
-                wn_curr, did_wn = _wordnet_safe_adverb_adj_enrich(curr, seed=variation_seed + sent_global_idx)
-                if did_wn:
-                    curr = wn_curr
-                    changes_made.append("Applied context-checked vocabulary variation")
+                        changes_made.append("Varied sentence rhythm by breaking up long multi-clause prose")
 
             curr = _restore_anchors(curr, anchors)
             curr = _post_polish_text(curr)
@@ -1401,14 +1258,16 @@ def _local_humanize_pipeline(
         if style == "Conversational" and len(new_sentences) >= 2 and variation_seed % 2 == 1:
             if not re.match(r"^(Honestly|Simply put|In practice|Put simply|Here's|On top|Plus|And |Keep in mind|The key|At the end|To put|Wrapping|Bottom line|Long story)", new_sentences[0]):
                 first = new_sentences[0]
-                if not first.startswith(("I ", "We ", "You ")):
+                if not first.startswith(("I ", "We ", "You ")) and not re.match(r"^[A-Z]{2,}", first):
                     new_sentences[0] = "Put simply, " + first[0].lower() + first[1:]
                     changes_made.append("Added natural conversational framing")
 
         rewritten_paragraphs.append(" ".join(new_sentences))
 
     final_text = "\n\n".join(rewritten_paragraphs)
-    unique_changes = list(dict.fromkeys(changes_made)) or ["Adjusted phrasing for natural readability"]
+    # Final contextual article/spacing safety check
+    final_text = _post_polish_text(final_text)
+    unique_changes = list(dict.fromkeys(changes_made)) or ["Adjusted phrasing and sentence rhythm for natural readability"]
     return final_text, unique_changes
 
 
@@ -1465,21 +1324,29 @@ HUMANIZER_STYLE_PROMPTS = {
 def humanize_text(
     text: str,
     style: str = "Natural",
+    intensity: str = "Balanced",
     regenerate: bool = False,
     variation_seed: int = 0,
 ) -> Dict[str, Any]:
     """
-    Context-aware AI Humanizer across Natural, Conversational, Clear, and Professional styles.
-    Validates every generated output, retries once on weak LLM rewrites, and never returns
-    unchanged input as a successful humanization.
+    Context-aware AI Humanizer across Natural, Conversational, Clear, and Professional styles
+    and Light, Balanced, and Deep intensities. Generates multi-draft alternatives and validates
+    every candidate through the 7-point output layer.
     """
     t0 = time.perf_counter()
     if style not in VALID_HUMANIZER_STYLES:
         raise ValueError(f"Unsupported humanizer style '{style}'. Valid styles: {', '.join(VALID_HUMANIZER_STYLES)}.")
+    if intensity not in VALID_HUMANIZER_INTENSITIES:
+        raise ValueError(f"Unsupported humanizer intensity '{intensity}'. Valid levels: {', '.join(VALID_HUMANIZER_INTENSITIES)}.")
 
     configured, provider = is_ai_service_configured()
     seed = int(variation_seed or 0) + (1 if regenerate and variation_seed == 0 else 0)
     style_desc = HUMANIZER_STYLE_PROMPTS[style]
+    intensity_desc = {
+        "Light": "Make light, minimal polishing edits while preserving most of the original wording.",
+        "Balanced": "Rewrite clearly at balanced intensity with varied phrasing and natural rhythm.",
+        "Deep": "Thoroughly restructure sentence patterns, transitions, and vocabulary for maximum natural variation.",
+    }[intensity]
 
     humanizer_disclaimer = (
         "TextWise refines clarity, sentence rhythm, and vocabulary while preserving factual accuracy. "
@@ -1494,7 +1361,8 @@ def humanize_text(
             else ""
         )
         system_prompt = (
-            f"You are TextWise AI Humanizer operating in '{style}' style. {style_desc}{regen_hint} "
+            f"You are TextWise AI Humanizer operating in '{style}' style at '{intensity}' intensity. "
+            f"{style_desc} {intensity_desc}{regen_hint} "
             f"Restructure robotic sentences naturally while strictly preserving all facts, numbers, dates, names, and technical terms. "
             f"Return ONLY the rewritten text with no introductory commentary."
         )
@@ -1505,6 +1373,8 @@ def humanize_text(
                 "original_text": text,
                 "humanized_text": "",
                 "style": style,
+                "intensity": intensity,
+                "alternatives": [],
                 "original_word_count": count_words(text),
                 "humanized_word_count": 0,
                 "diff_segments": [],
@@ -1526,7 +1396,7 @@ def humanize_text(
                 "disclaimer": humanizer_disclaimer,
             }
 
-        val = validate_rewritten_output(text, res.text, target_mode=style)
+        val = validate_rewritten_output(text, res.text, target_mode=style, intensity=intensity)
         if not val["passed"]:
             retry_prompt = (
                 f"{system_prompt} CRITICAL: Your previous output failed validation ({'; '.join(val['failure_reasons'])}). "
@@ -1534,7 +1404,7 @@ def humanize_text(
             )
             res_retry = generate_with_provider(text, retry_prompt, temperature=min(0.98, temp + 0.12))
             if res_retry.ok:
-                val_retry = validate_rewritten_output(text, res_retry.text, target_mode=style)
+                val_retry = validate_rewritten_output(text, res_retry.text, target_mode=style, intensity=intensity)
                 if val_retry["passed"]:
                     res = res_retry
                     val = val_retry
@@ -1544,6 +1414,8 @@ def humanize_text(
                         "original_text": text,
                         "humanized_text": "",
                         "style": style,
+                        "intensity": intensity,
+                        "alternatives": [],
                         "original_word_count": count_words(text),
                         "humanized_word_count": 0,
                         "diff_segments": [],
@@ -1570,6 +1442,8 @@ def humanize_text(
                     "original_text": text,
                     "humanized_text": "",
                     "style": style,
+                    "intensity": intensity,
+                    "alternatives": [],
                     "original_word_count": count_words(text),
                     "humanized_word_count": 0,
                     "diff_segments": [],
@@ -1598,6 +1472,8 @@ def humanize_text(
             "original_text": text,
             "humanized_text": res.text,
             "style": style,
+            "intensity": intensity,
+            "alternatives": [res.text],
             "original_word_count": count_words(text),
             "humanized_word_count": count_words(res.text),
             "diff_segments": diff["segments_b"],
@@ -1609,72 +1485,95 @@ def humanize_text(
             "validation_passed": True,
             "meaning_preserved": val["meaning_preserved"],
             "validation_details": val,
-            "changes_made": [f"Context-aware {style} rewriting via {res.provider} ({res.model})"],
+            "changes_made": [f"Context-aware {style} ({intensity}) rewriting via {res.provider} ({res.model})"],
             "warnings": val["warnings"],
             "can_retry": True,
             "quality_metrics": quality,
             "variation_seed": seed,
             "execution_time_ms": exec_ms,
-            "status_note": f"Generated {style} rewrite using {res.provider} ({res.model}) and passed 7-point output validation.",
+            "status_note": f"Generated {style} rewrite ({intensity} intensity) using {res.provider} ({res.model}) and passed 7-point validation.",
             "disclaimer": humanizer_disclaimer,
         }
 
-    # Unconfigured external AI -> Local Context-Aware NLP Humanizer Pipeline
-    humanized_local, changes_made = _local_humanize_pipeline(text, style=style, variation_seed=seed)
-    val = validate_rewritten_output(text, humanized_local, target_mode=style)
-
-    if not val["passed"]:
-        alt_local, alt_changes = _local_humanize_pipeline(text, style=style, variation_seed=seed + 1)
-        alt_val = validate_rewritten_output(text, alt_local, target_mode=style)
-        if alt_val["passed"] or alt_val["token_change_pct"] > val["token_change_pct"]:
-            humanized_local, changes_made, val = alt_local, alt_changes, alt_val
+    # Local Context-Aware POS + WordNet + Syntactic Humanizer Pipeline
+    candidates: List[Tuple[str, List[str], Dict[str, Any]]] = []
+    seen_norms: Set[str] = set()
+    trial_plans = [
+        (seed, intensity),
+        (seed + 1, intensity),
+        (seed + 2, intensity),
+        (seed + 3, "Deep"),
+    ]
+    for s_val, inten_val in trial_plans:
+        cand_text, cand_changes = _local_humanize_pipeline(
+            text, style=style, intensity=inten_val, variation_seed=s_val
+        )
+        cand_val = validate_rewritten_output(text, cand_text, target_mode=style, intensity=inten_val)
+        norm_c = " ".join(cand_text.split()).lower()
+        if cand_val["passed"] and norm_c not in seen_norms:
+            seen_norms.add(norm_c)
+            candidates.append((cand_text, cand_changes, cand_val))
+        if len(candidates) >= 3:
+            break
 
     exec_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-    if not val["passed"]:
+    if not candidates:
+        # Final fallback check before failing
+        humanized_local, changes_made = _local_humanize_pipeline(text, style=style, intensity="Deep", variation_seed=seed)
+        val = validate_rewritten_output(text, humanized_local, target_mode=style, intensity="Deep")
+        if val["passed"]:
+            candidates.append((humanized_local, changes_made, val))
+
+    if not candidates:
         return {
             "original_text": text,
             "humanized_text": "",
             "style": style,
+            "intensity": intensity,
+            "alternatives": [],
             "original_word_count": count_words(text),
             "humanized_word_count": 0,
             "diff_segments": [],
             "engine_configured": False,
-            "engine_used": "TextWise Local Context-Aware NLP Humanizer",
+            "engine_used": "TextWise Local POS-WordNet Humanizer",
             "status": "failed",
-            "provider_used": "Local Context-Aware NLP Engine",
-            "model_used": "local-syntactic-wordnet-v2",
+            "provider_used": "Local Context-Aware POS & WordNet Engine",
+            "model_used": "local-pos-wordnet-v3",
             "validation_passed": False,
-            "meaning_preserved": val["meaning_preserved"],
-            "validation_details": val,
-            "changes_made": changes_made,
-            "warnings": val["failure_reasons"] + [
-                "Advanced AI rewriting is unavailable without an external API key. Configure OPENAI_API_KEY or GEMINI_API_KEY in backend/.env."
+            "meaning_preserved": False,
+            "validation_details": {},
+            "changes_made": [],
+            "warnings": [
+                "Input could not be meaningfully rewritten without altering factual terms. Add more context or configure OPENAI_API_KEY / GEMINI_API_KEY."
             ],
             "can_retry": True,
             "quality_metrics": _evaluate_humanization_quality(text, ""),
             "variation_seed": seed,
             "execution_time_ms": exec_ms,
             "status_note": (
-                "Local NLP engine could not produce a sufficiently distinct valid rewrite for this input. "
-                "Configure OPENAI_API_KEY or GEMINI_API_KEY to enable generative AI humanization."
+                "Local NLP engine could not produce a sufficiently distinct valid rewrite for this short or specialized input."
             ),
             "disclaimer": humanizer_disclaimer,
         }
 
+    humanized_local, changes_made, val = candidates[0]
+    alternatives = [c[0] for c in candidates]
     diff = reconstruct_word_diff(text, humanized_local)
     quality = _evaluate_humanization_quality(text, humanized_local)
     return {
         "original_text": text,
         "humanized_text": humanized_local,
         "style": style,
+        "intensity": intensity,
+        "alternatives": alternatives,
         "original_word_count": count_words(text),
         "humanized_word_count": count_words(humanized_local),
         "diff_segments": diff["segments_b"],
         "engine_configured": False,
-        "engine_used": "TextWise Local Context-Aware NLP Humanizer",
+        "engine_used": "TextWise Local POS-WordNet Humanizer",
         "status": "success",
-        "provider_used": "Local Context-Aware NLP Engine",
-        "model_used": "local-syntactic-wordnet-v2",
+        "provider_used": "Local Context-Aware POS & WordNet Engine",
+        "model_used": "local-pos-wordnet-v3",
         "validation_passed": True,
         "meaning_preserved": val["meaning_preserved"],
         "validation_details": val,
@@ -1685,8 +1584,8 @@ def humanize_text(
         "variation_seed": seed,
         "execution_time_ms": exec_ms,
         "status_note": (
-            f"External AI provider unconfigured; rewritten using Local Context-Aware NLP Humanizer ({style} style, variation #{seed + 1}). "
-            "Limitation: rule/collocation coverage is narrower than LLM models. Set OPENAI_API_KEY or GEMINI_API_KEY for full AI rewriting."
+            f"Humanized using Local POS & WordNet NLP Engine ({style} style, {intensity} intensity, variation #{seed + 1}; "
+            f"{len(alternatives)} draft option(s) generated)."
         ),
         "disclaimer": humanizer_disclaimer,
     }

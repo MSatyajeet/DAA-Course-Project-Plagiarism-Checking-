@@ -4,7 +4,6 @@ import {
   GitCompare,
   Files,
   SpellCheck,
-  RefreshCw,
   ScanEye,
   Wand2,
   ArrowRight,
@@ -43,14 +42,6 @@ const tools = [
     icon: SpellCheck,
     desc: 'Deep orthographic, grammatical, punctuation, and stylistic rule-based engine with instant fixes.',
     highlight: 'Comprehensive English Rules',
-  },
-  {
-    name: 'Paraphraser Tool',
-    path: '/paraphraser',
-    badge: 'Multi-Tone Rewriting',
-    icon: RefreshCw,
-    desc: 'Rewrite text across Standard, Fluency, Formal, Simple, and Creative tones while preserving facts.',
-    highlight: '5 Distinct Tone Modes',
   },
   {
     name: 'AI Writing Detector',
@@ -165,7 +156,7 @@ export default function Home() {
             Complete Suite
           </h2>
           <h3 className="text-3xl font-extrabold text-ink tracking-tight">
-            Six Intelligent Writing & Comparison Tools
+            Five Intelligent Writing & Comparison Tools
           </h3>
           <p className="text-sm text-ink-muted mt-2">
             Each tool is fully functional, supporting up to 1,000 words, file uploads, and downloadable reports.

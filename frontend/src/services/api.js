@@ -65,7 +65,6 @@ export const api = {
     checkSimilarity: (payload) => request('/tools/similarity-check', { method: 'POST', body: JSON.stringify(payload) }),
     checkPlagiarism: (payload) => request('/tools/plagiarism-check', { method: 'POST', body: JSON.stringify(payload) }),
     checkGrammar: (text, options = {}) => request('/tools/grammar-check', { method: 'POST', body: JSON.stringify({ text, ...options }) }),
-    paraphrase: (text, mode, options = {}) => request('/tools/paraphraser', { method: 'POST', body: JSON.stringify({ text, mode, ...options }) }),
     detectAI: (text) => request('/tools/ai-detector', { method: 'POST', body: JSON.stringify({ text }) }),
     humanizeAI: (text, style, options = {}) => request('/tools/ai-humanizer', { method: 'POST', body: JSON.stringify({ text, style, ...options }) }),
     extractFileText: (file) => {

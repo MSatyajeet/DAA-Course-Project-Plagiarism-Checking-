@@ -17,7 +17,6 @@ from .routers import (
     similarity_router,
     plagiarism_router,
     grammar_router,
-    paraphraser_router,
     ai_detector_router,
     ai_humanizer_router,
     file_upload_router,
@@ -68,7 +67,6 @@ app.include_router(auth_router, prefix=settings.API_V1_STR)
 app.include_router(similarity_router, prefix=settings.API_V1_STR)
 app.include_router(plagiarism_router, prefix=settings.API_V1_STR)
 app.include_router(grammar_router, prefix=settings.API_V1_STR)
-app.include_router(paraphraser_router, prefix=settings.API_V1_STR)
 app.include_router(ai_detector_router, prefix=settings.API_V1_STR)
 app.include_router(ai_humanizer_router, prefix=settings.API_V1_STR)
 app.include_router(file_upload_router, prefix=settings.API_V1_STR)

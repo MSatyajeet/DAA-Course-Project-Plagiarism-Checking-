@@ -27,7 +27,7 @@ export default function Privacy() {
             </div>
             <strong className="text-sm font-bold text-ink block">Zero Retention Default</strong>
             <p className="text-ink-muted leading-relaxed">
-              Texts submitted for similarity, grammar, or paraphrasing are processed in volatile memory and discarded immediately upon response.
+              Texts submitted for similarity, grammar, or humanization are processed in volatile memory and discarded immediately upon response.
             </p>
           </div>
 
@@ -64,7 +64,7 @@ export default function Privacy() {
           <section className="space-y-2">
             <h2 className="text-base font-bold text-ink">2. Optional External AI Services</h2>
             <p>
-              For Paraphrasing and AI Humanizing, if a server administrator has configured an external API key (such as OpenAI or Google Gemini), text is transmitted securely over HTTPS to the designated API provider for the sole purpose of generating the rewrite. When unconfigured, TextWise operates entirely locally.
+              For Grammar Verification and AI Humanizing, if a server administrator has configured an external API key (such as OpenAI or Google Gemini), text is transmitted securely over HTTPS to the designated API provider for the sole purpose of generating the analysis or rewrite. When unconfigured, TextWise operates entirely locally.
             </p>
           </section>
 

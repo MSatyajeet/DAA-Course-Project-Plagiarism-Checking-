@@ -355,7 +355,7 @@ export default function AlgorithmAnalysis() {
                   <td className="py-3 pr-4 font-mono">O(n²) worst / O(n) avg</td>
                   <td className="py-3 pr-4 font-mono">O(n)</td>
                   <td className="py-3 pr-4">Two token sequences → verbatim blocks & aligned diffs</td>
-                  <td className="py-3">Plagiarism Checker, Paraphraser, AI Humanizer</td>
+                  <td className="py-3">Plagiarism Checker, AI Humanizer</td>
                 </tr>
                 <tr>
                   <td className="py-3 pr-4 font-semibold text-ink">TF-IDF Cosine + WordNet Alignment</td>
@@ -387,7 +387,7 @@ export default function AlgorithmAnalysis() {
                   <td className="py-3 pr-4 font-mono">O(N)</td>
                   <td className="py-3 pr-4 font-mono">O(N)</td>
                   <td className="py-3 pr-4">Text + style + seed → rewritten text & quality metrics</td>
-                  <td className="py-3">AI Humanizer, Paraphraser</td>
+                  <td className="py-3">AI Humanizer</td>
                 </tr>
               </tbody>
             </table>

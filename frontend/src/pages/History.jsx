@@ -100,7 +100,6 @@ export default function History() {
                 <option value="">All Tools</option>
                 <option value="similarity-check">Similarity Check</option>
                 <option value="plagiarism-check">Plagiarism Check</option>
-                <option value="paraphraser">Paraphraser</option>
                 <option value="ai-humanizer">AI Humanizer</option>
               </select>
             </div>

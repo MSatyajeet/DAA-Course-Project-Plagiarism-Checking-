@@ -49,11 +49,6 @@ export default function Footer() {
                 </Link>
               </li>
               <li>
-                <Link to="/paraphraser" className="hover:text-brand-700 transition">
-                  Paraphrasing Tool
-                </Link>
-              </li>
-              <li>
                 <Link to="/ai-detector" className="hover:text-brand-700 transition">
                   AI Writing Detector
                 </Link>

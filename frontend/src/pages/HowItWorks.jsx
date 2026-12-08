@@ -4,7 +4,6 @@ import {
   GitCompare,
   Files,
   SpellCheck,
-  RefreshCw,
   ScanEye,
   Wand2,
   ArrowRight,
@@ -51,19 +50,7 @@ const toolGuides = [
     ]
   },
   {
-    name: '4. Paraphraser Tool',
-    path: '/paraphraser',
-    icon: RefreshCw,
-    summary: 'Rewrites text across 5 distinct tonal modes preserving factual accuracy.',
-    steps: [
-      'Choose from Standard, Fluency, Formal, Simple, or Creative modes.',
-      'Replaces verbose clauses with precise vocabulary while preserving numbers and dates.',
-      'Generates a side-by-side comparison with highlighted changed words.',
-      'Provides instant one-click copy and text file download.'
-    ]
-  },
-  {
-    name: '5. AI Writing Detector',
+    name: '4. AI Writing Detector',
     path: '/ai-detector',
     icon: ScanEye,
     summary: 'Inspects sentence-level predictability, perplexity index, and burstiness distributions.',
@@ -75,14 +62,14 @@ const toolGuides = [
     ]
   },
   {
-    name: '6. AI Humanizer',
+    name: '5. AI Humanizer',
     path: '/ai-humanizer',
     icon: Wand2,
-    summary: 'Transforms robotic prose into organic human cadence and rhythm.',
+    summary: 'Transforms robotic prose into organic human cadence and rhythm across 3 intensity levels.',
     steps: [
-      'Select from Natural Flow, Conversational, Crystal Clear, or Professional styles.',
-      'Adjusts mechanical transition phrases (e.g., Furthermore, In conclusion).',
-      'Varies clause lengths to simulate natural human breathing rhythms.',
+      'Select from Natural Flow, Conversational, Crystal Clear, or Professional styles plus Light, Balanced, or Deep intensity.',
+      'Replaces AI clichés and restructures clauses via POS-tagged synonym and voice variation.',
+      'Generates multiple alternative drafts while preserving factual meaning and grammar.',
       'Displays side-by-side diff highlighting all altered words.'
     ]
   }
@@ -98,7 +85,7 @@ export default function HowItWorks() {
             How TextWise Works
           </h1>
           <p className="text-sm text-ink-muted max-w-2xl mx-auto">
-            A comprehensive breakdown of the internal mechanisms, algorithmic logic, and workflows behind all six writing tools.
+            A comprehensive breakdown of the internal mechanisms, algorithmic logic, and workflows behind all five writing tools.
           </p>
         </div>
 

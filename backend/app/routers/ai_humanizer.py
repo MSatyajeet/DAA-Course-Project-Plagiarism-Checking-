@@ -9,7 +9,7 @@ from ..auth.dependencies import get_optional_user
 from ..database import get_db
 from ..models import ComparisonRecord, User
 from ..schemas import AIHumanizerRequest, AIHumanizerResponse
-from ..services.ai_service import VALID_HUMANIZER_STYLES, humanize_text
+from ..services.ai_service import VALID_HUMANIZER_INTENSITIES, VALID_HUMANIZER_STYLES, humanize_text
 from ..services.file_service import validate_word_limit
 
 router = APIRouter(prefix="/tools", tags=["AI Humanizer"])
@@ -34,11 +34,18 @@ def humanize(
             detail=f"Unsupported humanizer style '{req.style}'. Valid styles: {', '.join(VALID_HUMANIZER_STYLES)}.",
         )
 
+    if req.intensity not in VALID_HUMANIZER_INTENSITIES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported intensity '{req.intensity}'. Valid levels: {', '.join(VALID_HUMANIZER_INTENSITIES)}.",
+        )
+
     validate_word_limit(req.text, max_words=1000)
 
     result = humanize_text(
         req.text,
         style=req.style,
+        intensity=req.intensity,
         regenerate=req.regenerate,
         variation_seed=req.variation_seed,
     )
@@ -54,6 +61,7 @@ def humanize(
             similarity_score=result.get("quality_metrics", {}).get("semantic_preservation_pct"),
             algorithm_metrics_json=json.dumps({
                 "style": req.style,
+                "intensity": req.intensity,
                 "provider_used": result.get("provider_used"),
                 "token_change_pct": result.get("validation_details", {}).get("token_change_pct"),
                 "semantic_preservation_pct": result.get("quality_metrics", {}).get("semantic_preservation_pct"),

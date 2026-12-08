@@ -50,11 +50,10 @@ export default function Navbar() {
 
   const writingTools = [
     { name: 'Similarity Check (DAA)', path: '/similarity-check', desc: 'LCS, Levenshtein DP & Jaccard comparison', badge: 'DAA Core' },
-    { name: 'Plagiarism Checker', path: '/plagiarism-check', desc: 'Document-to-document overlap & sequence match' },
-    { name: 'Grammar Checker', path: '/grammar-check', desc: 'Spelling, grammar, punctuation & style' },
-    { name: 'Paraphrasing Tool', path: '/paraphraser', desc: 'Rewrite text across multiple tone modes' },
-    { name: 'AI Writing Detector', path: '/ai-detector', desc: 'Perplexity & burstiness pattern analysis' },
-    { name: 'AI Humanizer', path: '/ai-humanizer', desc: 'Transform robotic prose to natural cadence' },
+    { name: 'Plagiarism Checker', path: '/plagiarism-check', desc: 'Exact, partial, semantic & structural overlap' },
+    { name: 'Grammar Checker', path: '/grammar-check', desc: 'Spelling, grammar, punctuation, clarity & style' },
+    { name: 'AI Writing Detector', path: '/ai-detector', desc: '14-feature linguistic & burstiness analysis' },
+    { name: 'AI Humanizer', path: '/ai-humanizer', desc: 'Transform stiff AI prose into natural writing' },
   ];
 
   return (
@@ -108,7 +107,7 @@ export default function Navbar() {
                 {toolsOpen && (
                   <div className="absolute left-0 mt-2 w-80 rounded-2xl bg-white shadow-card-hover border border-gray-100 p-2 z-50 animate-in fade-in slide-in-from-top-2 duration-150">
                     <div className="px-3 py-2 text-xs font-semibold text-gray-400 uppercase tracking-wider">
-                      All Six Writing Tools
+                      All Five Writing Tools
                     </div>
                     {writingTools.map((tool) => (
                       <Link

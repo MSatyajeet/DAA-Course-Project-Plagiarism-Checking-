@@ -3,7 +3,6 @@ import { NavLink } from 'react-router-dom';
 import {
   SpellCheck,
   Files,
-  RefreshCw,
   ScanEye,
   Wand2,
   GitCompare,
@@ -19,11 +18,6 @@ const tools = [
     name: 'Plagiarism Check',
     path: '/plagiarism-check',
     icon: Files,
-  },
-  {
-    name: 'Paraphraser Tool',
-    path: '/paraphraser',
-    icon: RefreshCw,
   },
   {
     name: 'AI Detector',

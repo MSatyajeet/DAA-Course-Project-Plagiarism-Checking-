@@ -179,40 +179,6 @@ class GrammarCheckResponse(BaseModel):
     readability_score: Optional[float] = None
 
 
-# ===================== PARAPHRASER SCHEMAS =====================
-
-class ParaphraseRequest(BaseModel):
-    text: str
-    mode: str = "Standard"  # Standard, Fluency, Formal, Simple, Creative
-    regenerate: bool = False
-    variation_seed: int = 0
-    save_to_history: bool = False
-
-
-class ParaphraseResponse(BaseModel):
-    original_text: str
-    paraphrased_text: str
-    mode: str
-    original_word_count: int
-    paraphrased_word_count: int
-    diff_segments: List[Dict[str, Any]]
-    engine_configured: bool
-    status_note: Optional[str] = None
-    # Validation, provider transparency & regeneration metadata
-    status: str = "success"  # success, warning, failed
-    provider_used: str = "Local Context-Aware NLP Engine"
-    model_used: Optional[str] = None
-    validation_passed: bool = True
-    meaning_preserved: bool = True
-    validation_details: Dict[str, Any] = {}
-    changes_made: List[str] = []
-    warnings: List[str] = []
-    can_retry: bool = True
-    variation_seed: int = 0
-    execution_time_ms: float = 0.0
-    record_id: Optional[int] = None
-
-
 # ===================== AI DETECTOR SCHEMAS =====================
 
 class AIDetectorRequest(BaseModel):
@@ -265,6 +231,7 @@ class AIDetectorResponse(BaseModel):
 class AIHumanizerRequest(BaseModel):
     text: str
     style: str = "Natural"  # Natural, Conversational, Clear, Professional
+    intensity: str = "Balanced"  # Light, Balanced, Deep
     regenerate: bool = False
     variation_seed: int = 0
     save_to_history: bool = False
@@ -274,6 +241,8 @@ class AIHumanizerResponse(BaseModel):
     original_text: str
     humanized_text: str
     style: str
+    intensity: str = "Balanced"
+    alternatives: List[str] = []
     original_word_count: int
     humanized_word_count: int
     diff_segments: List[Dict[str, Any]]
